@@ -5,8 +5,4 @@
 <suppressions>
   <!-- add any necessary suppressions here -->
   <suppress files="src/test/java/.*" checks="RequireExplicitVisibilityModifier"/>
-
-  <!-- package comment checker doesn't work properly on inner classes -->
-  <suppress files="BungeeBossBarListener.java" checks="RequireExplicitVisibilityModifier"/>
-
 </suppressions>
