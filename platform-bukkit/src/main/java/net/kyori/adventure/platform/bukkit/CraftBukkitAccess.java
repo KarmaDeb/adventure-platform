@@ -108,6 +108,7 @@ final class CraftBukkitAccess {
     static final @Nullable MethodHandle REGISTRY_ACCESS_GET_REGISTRY_OPTIONAL = searchMethod(CLASS_REGISTRY_ACCESS, Modifier.PUBLIC, new String[]{"registry", "lookup"}, Optional.class, CLASS_RESOURCE_KEY);
     static final @Nullable MethodHandle REGISTRY_GET_OPTIONAL = searchMethod(CLASS_REGISTRY, Modifier.PUBLIC, "getOptional", Optional.class, CLASS_RESOURCE_LOCATION);
     static final @Nullable MethodHandle REGISTRY_GET_HOLDER = searchMethod(CLASS_REGISTRY, Modifier.PUBLIC, new String[]{"getHolder", "get"}, Optional.class, CLASS_RESOURCE_LOCATION);
+    static final @Nullable MethodHandle REGISTRY_WRAP_AS_HOLDER = searchMethod(CLASS_REGISTRY, Modifier.PUBLIC, "wrapAsHolder", CLASS_HOLDER, Object.class);
     static final @Nullable MethodHandle REGISTRY_GET_ID = searchMethod(CLASS_REGISTRY, Modifier.PUBLIC, "getId", int.class, Object.class);
     static final @Nullable MethodHandle DISGUISED_CHAT_PACKET_CONSTRUCTOR;
     static final @Nullable MethodHandle CHAT_TYPE_BOUND_NETWORK_CONSTRUCTOR;
@@ -188,7 +189,7 @@ final class CraftBukkitAccess {
         && DISGUISED_CHAT_PACKET_CONSTRUCTOR != null
         && CHAT_TYPE_RESOURCE_KEY != null
         && ((CHAT_TYPE_BOUND_NETWORK_CONSTRUCTOR != null && REGISTRY_GET_OPTIONAL != null && REGISTRY_GET_ID != null)
-        || (CHAT_TYPE_BOUND_CONSTRUCTOR != null && REGISTRY_GET_HOLDER != null));
+        || (CHAT_TYPE_BOUND_CONSTRUCTOR != null && REGISTRY_GET_HOLDER != null && REGISTRY_WRAP_AS_HOLDER != null));
     }
   }
 

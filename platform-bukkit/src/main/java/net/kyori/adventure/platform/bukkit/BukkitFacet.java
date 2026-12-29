@@ -126,6 +126,7 @@ class BukkitFacet<V extends CommandSender> extends FacetBase<V> {
 
     @Override
     public void stopSound(final @NonNull Player viewer, final @NonNull SoundStop stop) {
+      if ((stop.sound() == null || stop.source() == null) && CraftBukkitFacet.StopSound.INSTANCE.stop(viewer, stop)) return;
       if (STOP_SUPPORTED) {
         final String name = name(stop.sound());
         if (name.isEmpty() && STOP_ALL_SUPPORTED != null) {
@@ -174,6 +175,7 @@ class BukkitFacet<V extends CommandSender> extends FacetBase<V> {
 
     @Override
     public void stopSound(final @NonNull Player viewer, final @NonNull SoundStop stop) {
+      if ((stop.sound() == null || stop.source() == null) && CraftBukkitFacet.StopSound.INSTANCE.stop(viewer, stop)) return;
       final SoundCategory category = this.category(stop.source());
       if (category == null) {
         super.stopSound(viewer, stop);
@@ -207,8 +209,8 @@ class BukkitFacet<V extends CommandSender> extends FacetBase<V> {
         return SoundCategory.AMBIENT;
       } else if (source == net.kyori.adventure.sound.Sound.Source.VOICE) {
         return SoundCategory.VOICE;
-      } else if (source == net.kyori.adventure.sound.Sound.Source.UI && UI != null) {
-        return UI;
+      } else if (source == net.kyori.adventure.sound.Sound.Source.UI) {
+        return UI != null ? UI : SoundCategory.MASTER;
       }
       logUnsupported(this, source);
       return null;

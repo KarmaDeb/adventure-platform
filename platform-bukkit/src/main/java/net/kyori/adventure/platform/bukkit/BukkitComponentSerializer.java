@@ -51,6 +51,8 @@ public final class BukkitComponentSerializer {
   private static final boolean IS_1_13 = findEnum(Material.class, "BLUE_ICE") != null;
   private static final boolean IS_1_16 = findEnum(Material.class, "NETHERITE_PICKAXE") != null;
 
+  private static final int DATA_VERSION_1_21_5 = 4298; // First version JSONOptions treats as MC 1.21.5
+
   private static final Collection<FacetComponentFlattener.Translator<Server>> TRANSLATORS = Facet.of(
     SpigotFacet.Translator::new,
     CraftBukkitFacet.Translator::new
@@ -62,9 +64,14 @@ public final class BukkitComponentSerializer {
   static {
     FLATTENER = FacetComponentFlattener.get(Bukkit.getServer(), TRANSLATORS);
 
+    final int dataVersion = IS_1_13 ? Bukkit.getUnsafe().getDataVersion() : 0;
     GSON_SERIALIZER = GsonComponentSerializer.builder()
       .legacyHoverEventSerializer(NBTLegacyHoverEventSerializer.get())
-      .options(JSONOptions.byDataVersion().at(IS_1_13 ? Bukkit.getUnsafe().getDataVersion() : 0))
+      .options(JSONOptions.byDataVersion().at(dataVersion))
+      .editOptions(options -> {
+        // Adventure emits a string for 1.21.5, but the server only accepts a number
+        if (dataVersion >= DATA_VERSION_1_21_5) options.value(JSONOptions.EMIT_CHANGE_PAGE_CLICK_EVENT_PAGE_AS_STRING, false);
+      })
       .build();
 
     if (IS_1_16) {

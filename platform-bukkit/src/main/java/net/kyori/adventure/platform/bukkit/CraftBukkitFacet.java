@@ -41,6 +41,7 @@ import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedList;
 import java.util.List;
@@ -49,7 +50,6 @@ import java.util.NoSuchElementException;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.Function;
 import net.kyori.adventure.chat.ChatType;
@@ -64,6 +64,7 @@ import net.kyori.adventure.nbt.StringBinaryTag;
 import net.kyori.adventure.platform.facet.Facet;
 import net.kyori.adventure.platform.facet.FacetBase;
 import net.kyori.adventure.platform.facet.FacetComponentFlattener;
+import net.kyori.adventure.sound.SoundStop;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.TextComponent;
 import org.bukkit.Location;
@@ -341,7 +342,10 @@ class CraftBukkitFacet<V extends CommandSender> extends FacetBase<V> {
           }
           boundNetwork = CraftBukkitAccess.Chat1_19_3.CHAT_TYPE_BOUND_NETWORK_CONSTRUCTOR.invoke(networkId, nameComponent, targetComponent);
         } else {
-          final Object chatTypeHolder = ((Optional<?>) CraftBukkitAccess.Chat1_19_3.REGISTRY_GET_HOLDER.invoke(chatTypeRegistry, typeResourceLocation)).orElseThrow(NoSuchElementException::new);
+          Object chatTypeHolder = ((Optional<?>) CraftBukkitAccess.Chat1_19_3.REGISTRY_GET_HOLDER.invoke(chatTypeRegistry, typeResourceLocation)).orElseThrow(NoSuchElementException::new);
+          if (!CraftBukkitAccess.CLASS_HOLDER.isInstance(chatTypeHolder)) {
+            chatTypeHolder = CraftBukkitAccess.Chat1_19_3.REGISTRY_WRAP_AS_HOLDER.invoke(chatTypeRegistry, chatTypeHolder);
+          }
           boundNetwork = CraftBukkitAccess.Chat1_19_3.CHAT_TYPE_BOUND_CONSTRUCTOR.invoke(chatTypeHolder, nameComponent, Optional.ofNullable(targetComponent));
         }
 
@@ -471,9 +475,6 @@ class CraftBukkitFacet<V extends CommandSender> extends FacetBase<V> {
   }
 
   private interface PartialEntitySound extends Facet.EntitySound<Player, Object> {
-
-    Map<String, Object> MC_SOUND_SOURCE_BY_NAME = new ConcurrentHashMap<>();
-
     @Override
     default Object createForSelf(final Player viewer, final net.kyori.adventure.sound.@NonNull Sound sound) {
       return this.createForEntity(sound, viewer);
@@ -498,14 +499,32 @@ class CraftBukkitFacet<V extends CommandSender> extends FacetBase<V> {
       return CRAFT_ENTITY_GET_HANDLE.invoke(entity);
     }
 
-    default Object toVanilla(final net.kyori.adventure.sound.Sound.Source source) throws Throwable {
-      if (MC_SOUND_SOURCE_BY_NAME.isEmpty()) {
-        for (final Object enumConstant : CraftBukkitAccess.EntitySound.CLASS_SOUND_SOURCE.getEnumConstants()) {
-          MC_SOUND_SOURCE_BY_NAME.put((String) CraftBukkitAccess.EntitySound.SOUND_SOURCE_GET_NAME.invoke(enumConstant), enumConstant);
-        }
+    static Object toVanilla(final net.kyori.adventure.sound.Sound.Source source) {
+      final Object vanilla = SoundSources.BY_NAME.get(net.kyori.adventure.sound.Sound.Source.NAMES.key(source));
+      if (vanilla == null && source == net.kyori.adventure.sound.Sound.Source.UI) { // Added in MC 1.21.6
+        return toVanilla(net.kyori.adventure.sound.Sound.Source.MASTER);
+      }
+      return vanilla;
+    }
+
+    // Filled before any thread can read it
+    final class SoundSources {
+      private static final Map<String, Object> BY_NAME = load();
+
+      private SoundSources() {
       }
 
-      return MC_SOUND_SOURCE_BY_NAME.get(net.kyori.adventure.sound.Sound.Source.NAMES.key(source));
+      private static Map<String, Object> load() {
+        final Map<String, Object> sources = new HashMap<>();
+        try {
+          for (final Object enumConstant : CraftBukkitAccess.EntitySound.CLASS_SOUND_SOURCE.getEnumConstants()) {
+            sources.put((String) CraftBukkitAccess.EntitySound.SOUND_SOURCE_GET_NAME.invoke(enumConstant), enumConstant);
+          }
+        } catch (final Throwable error) {
+          logError(error, "Failed to find the sound sources");
+        }
+        return sources;
+      }
     }
 
     Object createForEntity(net.kyori.adventure.sound.Sound sound, Entity entity);
@@ -531,7 +550,7 @@ class CraftBukkitFacet<V extends CommandSender> extends FacetBase<V> {
         }
         final Object soundEventHolder = CraftBukkitAccess.EntitySound_1_19_3.REGISTRY_WRAP_AS_HOLDER.invoke(CraftBukkitAccess.EntitySound_1_19_3.SOUND_EVENT_REGISTRY, soundEvent);
         final long seed = sound.seed().orElseGet(() -> ThreadLocalRandom.current().nextLong());
-        return CraftBukkitAccess.EntitySound_1_19_3.NEW_CLIENTBOUND_ENTITY_SOUND.invoke(soundEventHolder, this.toVanilla(sound.source()), this.toNativeEntity(entity), sound.volume(), sound.pitch(), seed);
+        return CraftBukkitAccess.EntitySound_1_19_3.NEW_CLIENTBOUND_ENTITY_SOUND.invoke(soundEventHolder, PartialEntitySound.toVanilla(sound.source()), this.toNativeEntity(entity), sound.volume(), sound.pitch(), seed);
       } catch (final Throwable error) {
         logError(error, "Failed to send sound tracking an entity");
       }
@@ -633,7 +652,7 @@ class CraftBukkitFacet<V extends CommandSender> extends FacetBase<V> {
         final Object nmsEntity = this.toNativeEntity(entity);
         if (nmsEntity == null) return null;
 
-        final Object soundCategory = this.toVanilla(sound.source());
+        final Object soundCategory = PartialEntitySound.toVanilla(sound.source());
         if (soundCategory == null) return null;
         final Object nameRl = NEW_RESOURCE_LOCATION.invoke(sound.name().namespace(), sound.name().value());
         final java.util.Optional<?> event = (Optional<?>) REGISTRY_GET_OPTIONAL.invoke(REGISTRY_SOUND_EVENT, nameRl);
@@ -653,6 +672,38 @@ class CraftBukkitFacet<V extends CommandSender> extends FacetBase<V> {
     @Override
     public void playSound(final @NonNull Player viewer, final Object message) {
       this.sendPacket(viewer, message);
+    }
+  }
+
+  static final class StopSound extends PacketFacet<Player> {
+    static final StopSound INSTANCE = new StopSound();
+
+    private static final @Nullable Class<?> CLASS_STOP_SOUND_PACKET = findClass(
+      findNmsClassName("PacketPlayOutStopSound"),
+      findMcClassName("network.protocol.game.PacketPlayOutStopSound"),
+      findMcClassName("network.protocol.game.ClientboundStopSoundPacket")
+    );
+    private static final @Nullable MethodHandle NEW_STOP_SOUND_PACKET = findConstructor(CLASS_STOP_SOUND_PACKET, CraftBukkitAccess.CLASS_RESOURCE_LOCATION, CraftBukkitAccess.EntitySound.CLASS_SOUND_SOURCE);
+
+    @Override
+    public boolean isSupported() {
+      return super.isSupported() && NEW_STOP_SOUND_PACKET != null && CraftBukkitAccess.NEW_RESOURCE_LOCATION != null && CraftBukkitAccess.EntitySound.isSupported();
+    }
+
+    boolean stop(final @NonNull Player viewer, final @NonNull SoundStop stop) {
+      if (!this.isSupported() || !this.isApplicable(viewer)) return false;
+
+      try {
+        final Key name = stop.sound();
+        final net.kyori.adventure.sound.Sound.Source source = stop.source();
+        final Object vanillaName = name == null ? null : CraftBukkitAccess.NEW_RESOURCE_LOCATION.invoke(name.namespace(), name.value());
+        final Object vanillaSource = source == null ? null : PartialEntitySound.toVanilla(source);
+        this.sendPacket(viewer, NEW_STOP_SOUND_PACKET.invoke(vanillaName, vanillaSource));
+        return true;
+      } catch (final Throwable error) {
+        logError(error, "Failed to stop sounds: %s", stop);
+        return false;
+      }
     }
   }
 
