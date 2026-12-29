@@ -110,6 +110,7 @@ public final class MinecraftComponentSerializer implements ComponentSerializer<C
   private static final @Nullable MethodHandle GET_REGISTRY = findStaticMethod(CLASS_CRAFT_REGISTRY, "getMinecraftRegistry", CLASS_REGISTRY_ACCESS);
   private static final AtomicReference<RuntimeException> INITIALIZATION_ERROR = new AtomicReference<>(new UnsupportedOperationException());
   private static final @Nullable Object JSON_OPS_INSTANCE;
+  private static final @Nullable Object JSON_OPS_EMPTY;
   private static final @Nullable Object JSON_PARSER_INSTANCE;
   private static final @Nullable Object MC_TEXT_GSON;
   private static final @Nullable Object REGISTRY_ACCESS;
@@ -124,6 +125,7 @@ public final class MinecraftComponentSerializer implements ComponentSerializer<C
   private static final class InitializationState {
     @Nullable Object gson;
     @Nullable Object jsonOpsInstance;
+    @Nullable Object jsonOpsEmpty;
     @Nullable Object jsonParserInstance;
     @Nullable Object registryAccessInstance;
     @Nullable MethodHandle textSerializerDeserialize;
@@ -155,6 +157,7 @@ public final class MinecraftComponentSerializer implements ComponentSerializer<C
       final Field instanceField = CLASS_JSON_OPS.getField("INSTANCE");
       instanceField.setAccessible(true);
       state.jsonOpsInstance = instanceField.get(null);
+      state.jsonOpsEmpty = CLASS_JSON_OPS.getMethod("empty").invoke(state.jsonOpsInstance);
     }
     if (CLASS_JSON_PARSER != null) {
       state.jsonParserInstance = CLASS_JSON_PARSER.getDeclaredConstructor().newInstance();
@@ -343,6 +346,7 @@ public final class MinecraftComponentSerializer implements ComponentSerializer<C
     final InitializationState state = initialize();
     MC_TEXT_GSON = state.gson;
     JSON_OPS_INSTANCE = state.jsonOpsInstance;
+    JSON_OPS_EMPTY = state.jsonOpsEmpty;
     JSON_PARSER_INSTANCE = state.jsonParserInstance;
     TEXT_SERIALIZER_DESERIALIZE = state.textSerializerDeserialize;
     TEXT_SERIALIZER_SERIALIZE = state.textSerializerSerialize;
@@ -368,9 +372,9 @@ public final class MinecraftComponentSerializer implements ComponentSerializer<C
         element = ((Gson) MC_TEXT_GSON).toJsonTree(input);
       } else if (COMPONENTSERIALIZATION_CODEC_ENCODE != null && CREATE_SERIALIZATION_CONTEXT != null) {
         final Object serializationContext = CREATE_SERIALIZATION_CONTEXT.bindTo(REGISTRY_ACCESS).invoke(JSON_OPS_INSTANCE);
-        final Object result = COMPONENTSERIALIZATION_CODEC_ENCODE.invoke(input, serializationContext, null);
+        final Object result = COMPONENTSERIALIZATION_CODEC_ENCODE.invoke(input, serializationContext, JSON_OPS_EMPTY); // plain text can only be encoded onto an empty prefix, not null
         final Method getOrThrow = result.getClass().getMethod("getOrThrow", java.util.function.Function.class);
-        final Object jsonElement = getOrThrow.invoke(result, (java.util.function.Function<Throwable, RuntimeException>) RuntimeException::new);
+        final Object jsonElement = getOrThrow.invoke(result, (java.util.function.Function<String, RuntimeException>) RuntimeException::new);
         return gson().serializer().fromJson(jsonElement.toString(), Component.class);
       } else {
         return gson().deserialize((String) TEXT_SERIALIZER_SERIALIZE.invoke(input));
@@ -402,7 +406,7 @@ public final class MinecraftComponentSerializer implements ComponentSerializer<C
           final Object serializationContext = CREATE_SERIALIZATION_CONTEXT.bindTo(REGISTRY_ACCESS).invoke(JSON_OPS_INSTANCE);
           final Object result = COMPONENTSERIALIZATION_CODEC_DECODE.invoke(serializationContext, gson().serializeToTree(component));
           final Method getOrThrow = result.getClass().getMethod("getOrThrow", java.util.function.Function.class);
-          final Object pair = getOrThrow.invoke(result, (java.util.function.Function<Throwable, RuntimeException>) RuntimeException::new);
+          final Object pair = getOrThrow.invoke(result, (java.util.function.Function<String, RuntimeException>) RuntimeException::new);
           final Method getFirst = pair.getClass().getMethod("getFirst");
           return getFirst.invoke(pair);
         }

@@ -56,6 +56,7 @@ import org.jspecify.annotations.Nullable;
 
 import static net.kyori.adventure.platform.bukkit.BukkitComponentSerializer.legacy;
 import static net.kyori.adventure.platform.bukkit.MinecraftReflection.findClass;
+import static net.kyori.adventure.platform.bukkit.MinecraftReflection.findEnum;
 import static net.kyori.adventure.platform.bukkit.MinecraftReflection.findMethod;
 import static net.kyori.adventure.platform.bukkit.MinecraftReflection.hasClass;
 import static net.kyori.adventure.platform.bukkit.MinecraftReflection.hasMethod;
@@ -153,6 +154,7 @@ class BukkitFacet<V extends CommandSender> extends FacetBase<V> {
 
   static class SoundWithCategory extends Sound {
     private static final boolean SUPPORTED = hasMethod(Player.class, "stopSound", String.class, findClass("org.bukkit.SoundCategory")); // Added MC 1.11
+    private static final @Nullable SoundCategory UI = (SoundCategory) findEnum(findClass("org.bukkit.SoundCategory"), "UI"); // Added MC 1.21.6
 
     @Override
     public boolean isSupported() {
@@ -205,6 +207,8 @@ class BukkitFacet<V extends CommandSender> extends FacetBase<V> {
         return SoundCategory.AMBIENT;
       } else if (source == net.kyori.adventure.sound.Sound.Source.VOICE) {
         return SoundCategory.VOICE;
+      } else if (source == net.kyori.adventure.sound.Sound.Source.UI && UI != null) {
+        return UI;
       }
       logUnsupported(this, source);
       return null;

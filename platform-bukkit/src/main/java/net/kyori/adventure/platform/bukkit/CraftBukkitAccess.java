@@ -304,7 +304,7 @@ final class CraftBukkitAccess {
     static final Object HAND_MAIN = findEnum(CLASS_ENUM_HAND, "MAIN_HAND", 0);
     static final MethodHandle MC_ITEMSTACK_SET = searchMethod(CLASS_MC_ITEMSTACK, Modifier.PUBLIC, "set", Object.class, CLASS_MC_DATA_COMPONENT_TYPE, Object.class);
     static final MethodHandle CRAFT_ITEMSTACK_NMS_COPY = findStaticMethod(CLASS_CRAFT_ITEMSTACK, "asNMSCopy", CLASS_MC_ITEMSTACK, ItemStack.class);
-    static final MethodHandle CRAFT_ITEMSTACK_CRAFT_MIRROR = findStaticMethod(CLASS_CRAFT_ITEMSTACK, "asCraftMirror", CLASS_CRAFT_ITEMSTACK, CLASS_MC_ITEMSTACK);
+    static final MethodHandle CRAFT_ITEMSTACK_CRAFT_MIRROR = findCraftMirrorMethod();
     static final Object WRITTEN_BOOK_COMPONENT_TYPE;
     static final Class<?> PACKET_OPEN_BOOK = findClass(
             findMcClassName("network.protocol.game.PacketPlayOutOpenBook"),
@@ -330,6 +330,13 @@ final class CraftBukkitAccess {
         logError(error, "Failed to initialize Book_1_20_5 CraftBukkit facet");
       }
       WRITTEN_BOOK_COMPONENT_TYPE = componentType;
+    }
+
+    private static @Nullable MethodHandle findCraftMirrorMethod() {
+      final MethodHandle asCraftMirror = findStaticMethod(CLASS_CRAFT_ITEMSTACK, "asCraftMirror", CLASS_CRAFT_ITEMSTACK, CLASS_MC_ITEMSTACK);
+      if (asCraftMirror != null) return asCraftMirror;
+      // Paper 26.3+ renamed the method and widened its return type, Spigot did not
+      return findStaticMethod(CLASS_CRAFT_ITEMSTACK, "asBukkitMirror", ItemStack.class, CLASS_MC_ITEMSTACK);
     }
 
     static boolean isSupported() {
