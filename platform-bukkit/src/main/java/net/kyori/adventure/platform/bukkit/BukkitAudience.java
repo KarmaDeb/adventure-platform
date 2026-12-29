@@ -43,6 +43,8 @@ final class BukkitAudience extends FacetAudience<CommandSender> {
   private static final Function<Player, UserConnection> VIA = new BukkitFacet.ViaHook();
   private static final Collection<Facet.Chat<? extends CommandSender, ?>> CHAT = Facet.of(
     () -> new ViaFacet.Chat<>(Player.class, VIA),
+    () -> new ViaFacet.Chat1_12_To_1_15<>(Player.class, VIA),
+    () -> new ViaFacet.Chat1_15<>(Player.class, VIA),
     //    () -> new SpigotFacet.ChatWithType(),
     //    () -> new SpigotFacet.Chat(),
     () -> new CraftBukkitFacet.Chat1_19_3(),
@@ -51,12 +53,14 @@ final class BukkitAudience extends FacetAudience<CommandSender> {
   private static final Collection<Facet.ActionBar<Player, ?>> ACTION_BAR = Facet.of(
     () -> new ViaFacet.ActionBarTitle<>(Player.class, VIA),
     () -> new ViaFacet.ActionBar<>(Player.class, VIA),
+    () -> new ViaFacet.ActionBarTitle1_12_To_1_15<>(Player.class, VIA),
     //    () -> new SpigotFacet.ActionBar(),
     () -> new CraftBukkitFacet.ActionBar_1_17(),
     () -> new CraftBukkitFacet.ActionBar(),
     () -> new CraftBukkitFacet.ActionBarLegacy());
   private static final Collection<Facet.Title<Player, ?, ?, ?>> TITLE = Facet.of(
     () -> new ViaFacet.Title<>(Player.class, VIA),
+    () -> new ViaFacet.Title1_12_To_1_15<>(Player.class, VIA),
     // () -> new PaperFacet.Title(),
     () -> new CraftBukkitFacet.Title_1_17(),
     () -> new CraftBukkitFacet.Title());
@@ -65,9 +69,13 @@ final class BukkitAudience extends FacetAudience<CommandSender> {
     () -> new BukkitFacet.Sound());
   private static final Collection<Facet.EntitySound<Player, Object>> ENTITY_SOUND = Facet.of(
     () -> new CraftBukkitFacet.EntitySound_1_19_3(),
-    () -> new CraftBukkitFacet.EntitySound()
+    () -> new CraftBukkitFacet.EntitySound(),
+    () -> new BukkitFacet.EntitySoundPre1_14(SOUND)
   );
   private static final Collection<Facet.Book<Player, ?, ?>> BOOK = Facet.of(
+    () -> new ViaFacet.Book<>(Player.class, VIA, BukkitFacet::heldSlot, BukkitFacet::resendHeldItem),
+    () -> new ViaFacet.Book1_12_To_1_15<>(Player.class, VIA, BukkitFacet::heldSlot, BukkitFacet::resendHeldItem),
+    () -> new ViaFacet.Book1_15<>(Player.class, VIA, BukkitFacet::heldSlot, BukkitFacet::resendHeldItem),
     //    () -> new SpigotFacet.Book(),
     () -> new CraftBukkitFacet.Book_1_20_5(),
     () -> new CraftBukkitFacet.BookPost1_13(),
@@ -75,12 +83,14 @@ final class BukkitAudience extends FacetAudience<CommandSender> {
     () -> new CraftBukkitFacet.BookPre1_13());
   private static final Collection<Facet.BossBar.Builder<Player, ?>> BOSS_BAR = Facet.of(
     () -> new ViaFacet.BossBar.Builder<>(Player.class, VIA),
-    () -> new ViaFacet.BossBar.Builder1_9_To_1_15<>(Player.class, VIA),
+    () -> new ViaFacet.BossBar.Builder1_12_To_1_15<>(Player.class, VIA),
+    () -> new ViaFacet.BossBar.Builder1_9_To_1_11<>(Player.class, VIA),
     () -> new CraftBukkitFacet.BossBar.Builder(),
     () -> new BukkitFacet.BossBarBuilder(),
     () -> new CraftBukkitFacet.BossBarWither.Builder());
   private static final Collection<Facet.TabList<Player, ?>> TAB_LIST = Facet.of(
     () -> new ViaFacet.TabList<>(Player.class, VIA),
+    () -> new ViaFacet.TabList1_12_To_1_15<>(Player.class, VIA),
     () -> new PaperFacet.TabList(),
     () -> new CraftBukkitFacet.TabList(),
     () -> new BukkitFacet.TabList()

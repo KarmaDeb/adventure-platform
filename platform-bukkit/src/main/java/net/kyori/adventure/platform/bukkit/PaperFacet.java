@@ -25,8 +25,12 @@ package net.kyori.adventure.platform.bukkit;
 
 import java.lang.invoke.MethodHandle;
 import java.lang.reflect.Method;
+import java.util.EnumSet;
+import java.util.Set;
 import net.kyori.adventure.platform.facet.Facet;
 import net.kyori.adventure.platform.facet.FacetBase;
+import net.kyori.adventure.platform.facet.UnsupportedComponentRenderer;
+import net.kyori.adventure.platform.facet.UnsupportedHoverRenderer;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.serializer.gson.GsonComponentSerializer;
 import net.md_5.bungee.api.chat.BaseComponent;
@@ -178,10 +182,33 @@ class PaperFacet<V extends CommandSender> extends FacetBase<V> {
     @Override
     public @Nullable Object createMessage(final @NonNull Player viewer, final @NonNull Component message) {
       try {
-        return NATIVE_GSON_COMPONENT_SERIALIZER_DESERIALIZE_METHOD_BOUND.invoke(GsonComponentSerializer.gson().serialize(message));
+        final Component supported = UnsupportedComponentRenderer.replace(message, NativeFeatures.UNSUPPORTED);
+        return toNative(UnsupportedHoverRenderer.remove(supported, MinecraftComponentSerializer::supportsHover));
       } catch (final Throwable throwable) {
         logError(throwable, "Failed to create native Component message");
         return null;
+      }
+    }
+
+    private static Object toNative(final @NonNull Component message) throws Throwable {
+      return NATIVE_GSON_COMPONENT_SERIALIZER_DESERIALIZE_METHOD_BOUND.invoke(GsonComponentSerializer.gson().serialize(message));
+    }
+
+    // The message has to be supported by both the server and its own copy of Adventure
+    private static final class NativeFeatures {
+      private static final Set<UnsupportedComponentRenderer.Feature> UNSUPPORTED = detect();
+
+      private static Set<UnsupportedComponentRenderer.Feature> detect() {
+        final Set<UnsupportedComponentRenderer.Feature> unsupported = EnumSet.noneOf(UnsupportedComponentRenderer.Feature.class);
+        unsupported.addAll(MinecraftComponentSerializer.unsupportedFeatures());
+        unsupported.addAll(UnsupportedComponentRenderer.detect(component -> {
+          try {
+            return toNative(component);
+          } catch (final Throwable error) {
+            throw new UnsupportedOperationException(error);
+          }
+        }));
+        return unsupported;
       }
     }
   }

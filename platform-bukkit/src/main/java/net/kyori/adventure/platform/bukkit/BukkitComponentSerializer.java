@@ -26,6 +26,7 @@ package net.kyori.adventure.platform.bukkit;
 import java.util.Collection;
 import net.kyori.adventure.platform.facet.Facet;
 import net.kyori.adventure.platform.facet.FacetComponentFlattener;
+import net.kyori.adventure.platform.viaversion.PlainEntityNameSerializer;
 import net.kyori.adventure.text.flattener.ComponentFlattener;
 import net.kyori.adventure.text.serializer.gson.GsonComponentSerializer;
 import net.kyori.adventure.text.serializer.json.JSONOptions;
@@ -59,6 +60,7 @@ public final class BukkitComponentSerializer {
   );
   private static final LegacyComponentSerializer LEGACY_SERIALIZER;
   private static final GsonComponentSerializer GSON_SERIALIZER;
+  private static final GsonComponentSerializer GSON_SERIALIZER_PLAIN_ENTITY_NAMES;
   static final ComponentFlattener FLATTENER;
 
   static {
@@ -69,6 +71,9 @@ public final class BukkitComponentSerializer {
       .legacyHoverEventSerializer(NBTLegacyHoverEventSerializer.get())
       .options(JSONOptions.byDataVersion().at(dataVersion))
       .editOptions(options -> {
+        // Adventure emits plain strings for every version, but 1.9 to 1.11.2 don't accept them.
+        // Left alone from 1.13, where items named with a different form of the same text don't stack
+        if (!IS_1_13) options.value(JSONOptions.EMIT_COMPACT_TEXT_COMPONENT, false);
         // Adventure emits a string for 1.21.5, but the server only accepts a number
         if (dataVersion >= DATA_VERSION_1_21_5) options.value(JSONOptions.EMIT_CHANGE_PAGE_CLICK_EVENT_PAGE_AS_STRING, false);
       })
@@ -86,6 +91,15 @@ public final class BukkitComponentSerializer {
         .flattener(FLATTENER)
         .build();
     }
+
+    GSON_SERIALIZER_PLAIN_ENTITY_NAMES = IS_1_13 ? GSON_SERIALIZER : GSON_SERIALIZER.toBuilder()
+      .legacyHoverEventSerializer(new PlainEntityNameSerializer(LEGACY_SERIALIZER::serialize))
+      .build();
+  }
+
+  // For clients older than 1.13, on servers that are too. The same as gson() on newer servers
+  static @NonNull GsonComponentSerializer gsonWithPlainEntityNames() {
+    return GSON_SERIALIZER_PLAIN_ENTITY_NAMES;
   }
 
   /**

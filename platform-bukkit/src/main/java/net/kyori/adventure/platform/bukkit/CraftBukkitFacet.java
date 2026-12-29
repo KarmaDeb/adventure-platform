@@ -38,9 +38,11 @@ import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedList;
@@ -64,9 +66,13 @@ import net.kyori.adventure.nbt.StringBinaryTag;
 import net.kyori.adventure.platform.facet.Facet;
 import net.kyori.adventure.platform.facet.FacetBase;
 import net.kyori.adventure.platform.facet.FacetComponentFlattener;
+import net.kyori.adventure.platform.facet.UnsupportedComponentRenderer;
+import net.kyori.adventure.platform.viaversion.ViaFacet;
 import net.kyori.adventure.sound.SoundStop;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.TextComponent;
+import net.kyori.adventure.text.serializer.gson.GsonComponentSerializer;
+import net.kyori.adventure.text.serializer.json.JSONOptions;
 import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.Server;
@@ -85,6 +91,7 @@ import org.bukkit.event.player.PlayerMoveEvent;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.PlayerInventory;
 import org.bukkit.plugin.Plugin;
+import org.bukkit.util.Vector;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
 
@@ -92,6 +99,7 @@ import static java.lang.invoke.MethodHandles.dropArguments;
 import static java.lang.invoke.MethodHandles.insertArguments;
 import static java.lang.invoke.MethodType.methodType;
 import static net.kyori.adventure.platform.bukkit.BukkitComponentSerializer.gson;
+import static net.kyori.adventure.platform.bukkit.BukkitComponentSerializer.gsonWithPlainEntityNames;
 import static net.kyori.adventure.platform.bukkit.BukkitComponentSerializer.legacy;
 import static net.kyori.adventure.platform.bukkit.MinecraftReflection.findClass;
 import static net.kyori.adventure.platform.bukkit.MinecraftReflection.findConstructor;
@@ -189,6 +197,17 @@ class CraftBukkitFacet<V extends CommandSender> extends FacetBase<V> {
     && CRAFT_PLAYER_GET_HANDLE != null && ENTITY_PLAYER_GET_CONNECTION != null && PLAYER_CONNECTION_SEND_PACKET != null;
 
   static class PacketFacet<V extends CommandSender> extends CraftBukkitFacet<V> implements Facet.Message<V, Object> {
+    protected static final Collection<ViaFacet<Player>> VIA = Facet.of(() -> new ViaFacet<>(Player.class, new BukkitFacet.ViaHook(), VERSION_HEX_COLOR));
+
+    protected static @NonNull GsonComponentSerializer gsonFor(final @NonNull CommandSender viewer) {
+      if (viewer instanceof Player) {
+        for (final ViaFacet<Player> via : VIA) {
+          if (via.readsJsonEntityNames((Player) viewer)) return gson();
+        }
+      }
+      return gsonWithPlainEntityNames();
+    }
+
     @SuppressWarnings("unchecked")
     protected PacketFacet() {
       super((Class<V>) CLASS_CRAFT_PLAYER);
@@ -212,7 +231,7 @@ class CraftBukkitFacet<V extends CommandSender> extends FacetBase<V> {
     @Override
     public Object createMessage(final @NonNull V viewer, final @NonNull Component message) {
       try {
-        return MinecraftComponentSerializer.get().serialize(message);
+        return MinecraftComponentSerializer.serialize(message, gsonFor(viewer));
       } catch (final Throwable error) {
         logError(error, "Failed to serialize net.minecraft.server IChatBaseComponent: %s", message);
         return null;
@@ -482,15 +501,8 @@ class CraftBukkitFacet<V extends CommandSender> extends FacetBase<V> {
 
     @Override
     default Object createForEmitter(final net.kyori.adventure.sound.@NonNull Sound sound, final net.kyori.adventure.sound.Sound.@NonNull Emitter emitter) {
-      final Entity entity;
-      if (emitter instanceof BukkitEmitter) {
-        entity = ((BukkitEmitter) emitter).entity();
-      } else if (emitter instanceof Entity) { // how? but just in case
-        entity = (Entity) emitter;
-      } else {
-        return null;
-      }
-      return this.createForEntity(sound, entity);
+      final Entity entity = BukkitEmitter.entityOf(emitter);
+      return entity == null ? null : this.createForEntity(sound, entity);
     }
 
     default Object toNativeEntity(final Entity entity) throws Throwable {
@@ -537,18 +549,22 @@ class CraftBukkitFacet<V extends CommandSender> extends FacetBase<V> {
       return CraftBukkitAccess.EntitySound_1_19_3.isSupported() && super.isSupported();
     }
 
+    static Object createHolder(final @NonNull Key name) throws Throwable {
+      final Object resLoc = CraftBukkitAccess.NEW_RESOURCE_LOCATION.invoke(name.namespace(), name.value());
+      final Optional<?> possibleSoundEvent = (Optional<?>) CraftBukkitAccess.EntitySound_1_19_3.REGISTRY_GET_OPTIONAL.invoke(CraftBukkitAccess.EntitySound_1_19_3.SOUND_EVENT_REGISTRY, resLoc);
+      final Object soundEvent;
+      if (possibleSoundEvent.isPresent()) {
+        soundEvent = possibleSoundEvent.get();
+      } else {
+        soundEvent = CraftBukkitAccess.EntitySound_1_19_3.SOUND_EVENT_CREATE_VARIABLE_RANGE.invoke(resLoc);
+      }
+      return CraftBukkitAccess.EntitySound_1_19_3.REGISTRY_WRAP_AS_HOLDER.invoke(CraftBukkitAccess.EntitySound_1_19_3.SOUND_EVENT_REGISTRY, soundEvent);
+    }
+
     @Override
     public Object createForEntity(final net.kyori.adventure.sound.Sound sound, final Entity entity) {
       try {
-        final Object resLoc = CraftBukkitAccess.NEW_RESOURCE_LOCATION.invoke(sound.name().namespace(), sound.name().value());
-        final Optional<?> possibleSoundEvent = (Optional<?>) CraftBukkitAccess.EntitySound_1_19_3.REGISTRY_GET_OPTIONAL.invoke(CraftBukkitAccess.EntitySound_1_19_3.SOUND_EVENT_REGISTRY, resLoc);
-        final Object soundEvent;
-        if (possibleSoundEvent.isPresent()) {
-          soundEvent = possibleSoundEvent.get();
-        } else {
-          soundEvent = CraftBukkitAccess.EntitySound_1_19_3.SOUND_EVENT_CREATE_VARIABLE_RANGE.invoke(resLoc);
-        }
-        final Object soundEventHolder = CraftBukkitAccess.EntitySound_1_19_3.REGISTRY_WRAP_AS_HOLDER.invoke(CraftBukkitAccess.EntitySound_1_19_3.SOUND_EVENT_REGISTRY, soundEvent);
+        final Object soundEventHolder = createHolder(sound.name());
         final long seed = sound.seed().orElseGet(() -> ThreadLocalRandom.current().nextLong());
         return CraftBukkitAccess.EntitySound_1_19_3.NEW_CLIENTBOUND_ENTITY_SOUND.invoke(soundEventHolder, PartialEntitySound.toVanilla(sound.source()), this.toNativeEntity(entity), sound.volume(), sound.pitch(), seed);
       } catch (final Throwable error) {
@@ -704,6 +720,94 @@ class CraftBukkitFacet<V extends CommandSender> extends FacetBase<V> {
         logError(error, "Failed to stop sounds: %s", stop);
         return false;
       }
+    }
+  }
+
+  // Plays sounds with what the Bukkit API of the server version leaves out
+  static final class PlaySound extends PacketFacet<Player> {
+    static final PlaySound INSTANCE = new PlaySound();
+
+    private static final @Nullable Class<?> CLASS_SOUND_PACKET = findClass(
+      findMcClassName("network.protocol.game.PacketPlayOutNamedSoundEffect"),
+      findMcClassName("network.protocol.game.ClientboundSoundPacket")
+    );
+    private static final @Nullable MethodHandle NEW_WITH_SOURCE = findConstructor(CraftBukkitFacet.EntitySound.CLASS_CLIENTBOUND_CUSTOM_SOUND, String.class, CraftBukkitAccess.EntitySound.CLASS_SOUND_SOURCE, double.class, double.class, double.class, float.class, float.class); // 1.9 to 1.12.2
+    private static final @Nullable MethodHandle NEW_WITH_SEED_1_19 = findConstructor(CraftBukkitFacet.EntitySound.CLASS_CLIENTBOUND_CUSTOM_SOUND, CraftBukkitAccess.CLASS_RESOURCE_LOCATION, CraftBukkitAccess.EntitySound.CLASS_SOUND_SOURCE, CraftBukkitFacet.EntitySound.CLASS_VEC3, float.class, float.class, long.class);
+    private static final @Nullable MethodHandle NEW_WITH_SEED_1_19_3 = findConstructor(CLASS_SOUND_PACKET, CraftBukkitAccess.CLASS_HOLDER, CraftBukkitAccess.EntitySound.CLASS_SOUND_SOURCE, double.class, double.class, double.class, float.class, float.class, long.class);
+
+    @Override
+    public boolean isSupported() {
+      return super.isSupported() && CraftBukkitAccess.EntitySound.isSupported();
+    }
+
+    boolean playWithSource(final @NonNull Player viewer, final net.kyori.adventure.sound.@NonNull Sound sound, final @NonNull Vector position) {
+      if (NEW_WITH_SOURCE == null || !this.isSupported() || !this.isApplicable(viewer)) return false;
+
+      try {
+        this.sendPacket(viewer, NEW_WITH_SOURCE.invoke(BukkitFacet.Sound.name(sound.name()), PartialEntitySound.toVanilla(sound.source()), position.getX(), position.getY(), position.getZ(), sound.volume(), sound.pitch()));
+        return true;
+      } catch (final Throwable error) {
+        logError(error, "Failed to play sound: %s", sound);
+        return false;
+      }
+    }
+
+    boolean playWithSeed(final @NonNull Player viewer, final net.kyori.adventure.sound.@NonNull Sound sound, final @NonNull Vector position) {
+      if (sound.seed().isEmpty() || !this.isSupported() || !this.isApplicable(viewer)) return false;
+
+      try {
+        final Object source = PartialEntitySound.toVanilla(sound.source());
+        final long seed = sound.seed().getAsLong();
+        if (NEW_WITH_SEED_1_19_3 != null && CraftBukkitAccess.EntitySound_1_19_3.isSupported()) {
+          this.sendPacket(viewer, NEW_WITH_SEED_1_19_3.invoke(EntitySound_1_19_3.createHolder(sound.name()), source, position.getX(), position.getY(), position.getZ(), sound.volume(), sound.pitch(), seed));
+          return true;
+        } else if (NEW_WITH_SEED_1_19 != null && CraftBukkitFacet.EntitySound.NEW_VEC3 != null && CraftBukkitAccess.NEW_RESOURCE_LOCATION != null) {
+          final Object name = CraftBukkitAccess.NEW_RESOURCE_LOCATION.invoke(sound.name().namespace(), sound.name().value());
+          this.sendPacket(viewer, NEW_WITH_SEED_1_19.invoke(name, source, CraftBukkitFacet.EntitySound.NEW_VEC3.invoke(position.getX(), position.getY(), position.getZ()), sound.volume(), sound.pitch(), seed));
+          return true;
+        }
+      } catch (final Throwable error) {
+        logError(error, "Failed to play sound: %s", sound);
+      }
+      return false;
+    }
+  }
+
+  // Before 1.13, stopping sounds is a packet250 that Bukkit only partly supports. Clients older than 1.9.3 ignore it
+  static final class StopSoundPre1_13 extends PacketFacet<Player> {
+    static final StopSoundPre1_13 INSTANCE = new StopSoundPre1_13();
+    private static final String PACKET_TYPE_STOP_SOUND = "MC|StopSound";
+
+    @Override
+    public boolean isSupported() {
+      return super.isSupported() && PlaySound.NEW_WITH_SOURCE != null && BookPre1_13.NEW_PACKET_CUSTOM_PAYLOAD != null && BookPre1_13.NEW_PACKET_BYTE_BUF != null;
+    }
+
+    boolean stop(final @NonNull Player viewer, final @NonNull SoundStop stop) {
+      if (!this.isSupported() || !this.isApplicable(viewer)) return false;
+
+      try {
+        final net.kyori.adventure.sound.Sound.Source source = stop.source() == net.kyori.adventure.sound.Sound.Source.UI ? net.kyori.adventure.sound.Sound.Source.MASTER : stop.source(); // UI was added in 1.21.6
+        final ByteBuf data = Unpooled.buffer();
+        writeString(data, source == null ? "" : net.kyori.adventure.sound.Sound.Source.NAMES.key(source));
+        writeString(data, BukkitFacet.Sound.name(stop.sound()));
+        this.sendPacket(viewer, BookPre1_13.NEW_PACKET_CUSTOM_PAYLOAD.invoke(PACKET_TYPE_STOP_SOUND, BookPre1_13.NEW_PACKET_BYTE_BUF.invoke(data)));
+        return true;
+      } catch (final Throwable error) {
+        logError(error, "Failed to stop sounds: %s", stop);
+        return false;
+      }
+    }
+
+    private static void writeString(final @NonNull ByteBuf data, final @NonNull String string) {
+      final byte[] bytes = string.getBytes(StandardCharsets.UTF_8);
+      int length = bytes.length;
+      while (length > 0x7F) { // As a var int
+        data.writeByte(length & 0x7F | 0x80);
+        length >>>= 7;
+      }
+      data.writeByte(length);
+      data.writeBytes(bytes);
     }
   }
 
@@ -914,10 +1018,29 @@ class CraftBukkitFacet<V extends CommandSender> extends FacetBase<V> {
 
   protected static abstract class AbstractBook extends PacketFacet<Player> implements Facet.Book<Player, Object, ItemStack> {
     protected static final int HAND_MAIN = 0;
+    // Pages are sent to clients as they are, and 1.9 to 1.11.2 don't accept plain strings
+    private static final GsonComponentSerializer PAGE_SERIALIZER = pageSerializer(gson());
+    private static final GsonComponentSerializer PAGE_SERIALIZER_PLAIN_ENTITY_NAMES = pageSerializer(gsonWithPlainEntityNames());
     private static final Material BOOK_TYPE = (Material) findEnum(Material.class, "WRITTEN_BOOK");
     private static final ItemStack BOOK_STACK = BOOK_TYPE == null ? null : new ItemStack(BOOK_TYPE);
 
     protected abstract void sendOpenPacket(final @NonNull Player viewer) throws Throwable;
+
+    private static GsonComponentSerializer pageSerializer(final @NonNull GsonComponentSerializer serializer) {
+      return serializer.toBuilder()
+        .editOptions(options -> options.value(JSONOptions.EMIT_COMPACT_TEXT_COMPONENT, false))
+        .build();
+    }
+
+    // Both sides read the pages: if the server can't, it treats their JSON as plain text when sending the item
+    private static Set<UnsupportedComponentRenderer.Feature> unsupportedFeatures(final @NonNull Player viewer) {
+      final Set<UnsupportedComponentRenderer.Feature> unsupported = EnumSet.noneOf(UnsupportedComponentRenderer.Feature.class);
+      unsupported.addAll(MinecraftComponentSerializer.unsupportedFeatures());
+      for (final ViaFacet<Player> via : VIA) {
+        if (via.findProtocol(viewer).isKnown()) unsupported.addAll(via.unsupportedFeatures(via.findConnection(viewer)));
+      }
+      return unsupported;
+    }
 
     @Override
     public boolean isSupported() {
@@ -929,7 +1052,8 @@ class CraftBukkitFacet<V extends CommandSender> extends FacetBase<V> {
     @NonNull
     @Override
     public String createMessage(final @NonNull Player viewer, final @NonNull Component message) {
-      return gson().serialize(message);
+      final GsonComponentSerializer serializer = gsonFor(viewer) == gson() ? PAGE_SERIALIZER : PAGE_SERIALIZER_PLAIN_ENTITY_NAMES;
+      return serializer.serialize(UnsupportedComponentRenderer.replace(message, unsupportedFeatures(viewer)));
     }
 
     @NonNull

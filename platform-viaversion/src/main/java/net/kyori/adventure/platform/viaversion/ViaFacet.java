@@ -23,8 +23,15 @@
  */
 package net.kyori.adventure.platform.viaversion;
 
+import com.viaversion.nbt.tag.CompoundTag;
+import com.viaversion.nbt.tag.ListTag;
+import com.viaversion.nbt.tag.StringTag;
 import com.viaversion.viaversion.api.Via;
 import com.viaversion.viaversion.api.connection.UserConnection;
+import com.viaversion.viaversion.api.minecraft.Holder;
+import com.viaversion.viaversion.api.minecraft.SoundEvent;
+import com.viaversion.viaversion.api.minecraft.item.DataItem;
+import com.viaversion.viaversion.api.minecraft.item.Item;
 import com.viaversion.viaversion.api.protocol.Protocol;
 import com.viaversion.viaversion.api.protocol.ProtocolPipeline;
 import com.viaversion.viaversion.api.protocol.packet.ClientboundPacketType;
@@ -33,6 +40,7 @@ import com.viaversion.viaversion.api.protocol.packet.State;
 import com.viaversion.viaversion.api.protocol.packet.provider.PacketTypeMap;
 import com.viaversion.viaversion.api.protocol.version.ProtocolVersion;
 import com.viaversion.viaversion.api.rewriter.ComponentRewriter;
+import com.viaversion.viaversion.api.type.Type;
 import com.viaversion.viaversion.api.type.Types;
 import com.viaversion.viaversion.libs.gson.JsonElement;
 import com.viaversion.viaversion.libs.gson.JsonParser;
@@ -40,23 +48,31 @@ import java.lang.reflect.Method;
 import java.text.MessageFormat;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArraySet;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.ToIntFunction;
 import net.kyori.adventure.chat.ChatType;
 import net.kyori.adventure.chat.SignedMessage;
 import net.kyori.adventure.identity.Identity;
+import net.kyori.adventure.key.Key;
 import net.kyori.adventure.platform.facet.Facet;
 import net.kyori.adventure.platform.facet.FacetBase;
 import net.kyori.adventure.platform.facet.Knob;
+import net.kyori.adventure.platform.facet.UnsupportedComponentRenderer;
+import net.kyori.adventure.sound.SoundStop;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.serializer.gson.GsonComponentSerializer;
 import net.kyori.adventure.text.serializer.json.JSONOptions;
 import net.kyori.adventure.text.serializer.json.legacyimpl.NBTLegacyHoverEventSerializer;
+import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
 
@@ -69,6 +85,8 @@ public class ViaFacet<V> extends FacetBase<V> implements Facet.Message<V, String
   private static final int SUPPORTED_VIA_MAJOR_VERSION = 5;
   private static final boolean SUPPORTED;
   private static final String EMPTY_COMPONENT = "{\"text\":\"\"}";
+  private static final String VERSION_KEYBIND = "1.12"; // Older servers can't read keybinds
+  private static final String VERSION_COPY_CLICK = "1.15"; // Older servers drop clicks that copy text
 
   // The component will go through the ViaVersion pipeline starting from Minecraft 1.16
   private static final int VERSION_1_16 = 2526; // 20w16a
@@ -77,7 +95,11 @@ public class ViaFacet<V> extends FacetBase<V> implements Facet.Message<V, String
           .build();
   private static final GsonComponentSerializer GSON_SERIALIZER_PRE_1_16 = GsonComponentSerializer.colorDownsamplingGson()
           .toBuilder()
+          .editOptions(options -> options.value(JSONOptions.EMIT_COMPACT_TEXT_COMPONENT, false)) // Not accepted by 1.9 to 1.11.2 clients
           .legacyHoverEventSerializer(NBTLegacyHoverEventSerializer.get())
+          .build();
+  private static final GsonComponentSerializer GSON_SERIALIZER_PRE_1_13 = GSON_SERIALIZER_PRE_1_16.toBuilder()
+          .legacyHoverEventSerializer(new PlainEntityNameSerializer(LegacyComponentSerializer.legacySection()::serialize))
           .build();
 
   static {
@@ -142,18 +164,46 @@ public class ViaFacet<V> extends FacetBase<V> implements Facet.Message<V, String
     return protocol.isKnown() && protocol.newerThanOrEqualTo(this.hexColorProtocol);
   }
 
+  // Older clients show the names of entities in hovers exactly as they are written
+  public boolean readsJsonEntityNames(final @NonNull V viewer) {
+    return readsJsonEntityNames(this.findConnection(viewer));
+  }
+
+  private static boolean readsJsonEntityNames(final @Nullable UserConnection connection) {
+    final ProtocolVersion protocol = protocolOf(connection);
+    return protocol.isKnown() && protocol.newerThanOrEqualTo(ProtocolVersion.v1_13);
+  }
+
+  // ViaVersion parses components as 1.19.4 or 1.20.3 ones, so newer features don't get through to any client
+  public Set<UnsupportedComponentRenderer.Feature> unsupportedFeatures(final @Nullable UserConnection connection) {
+    final ProtocolVersion protocol = protocolOf(connection);
+    final Set<UnsupportedComponentRenderer.Feature> unsupported = EnumSet.of(
+      UnsupportedComponentRenderer.Feature.OBJECT,
+      UnsupportedComponentRenderer.Feature.CUSTOM_CLICK,
+      UnsupportedComponentRenderer.Feature.DIALOG_CLICK
+    );
+    if (!protocol.isKnown() || protocol.olderThan(ProtocolVersion.v1_15)) unsupported.add(UnsupportedComponentRenderer.Feature.STORAGE_NBT);
+    if (!protocol.isKnown() || protocol.olderThan(ProtocolVersion.v1_14)) unsupported.add(UnsupportedComponentRenderer.Feature.NBT);
+    if (!protocol.isKnown() || protocol.olderThan(ProtocolVersion.v1_12)) unsupported.add(UnsupportedComponentRenderer.Feature.KEYBIND);
+    return unsupported;
+  }
+
   @NonNull
   @Override
   public String createMessage(final @NonNull V viewer, final @NonNull Component message) {
     return this.createMessage(this.findConnection(viewer), message);
   }
 
-  private @NonNull String createMessage(final @Nullable UserConnection connection, final @NonNull Component message) {
-    return (this.supportsHexColor(connection) ? GSON_SERIALIZER_1_16 : GSON_SERIALIZER_PRE_1_16).serialize(message);
+  protected @NonNull String createMessage(final @Nullable UserConnection connection, final @NonNull Component message) {
+    final GsonComponentSerializer serializer;
+    if (this.supportsHexColor(connection)) serializer = GSON_SERIALIZER_1_16;
+    else serializer = readsJsonEntityNames(connection) ? GSON_SERIALIZER_PRE_1_16 : GSON_SERIALIZER_PRE_1_13;
+    return serializer.serialize(UnsupportedComponentRenderer.replace(message, this.unsupportedFeatures(connection)));
   }
 
   public static class ProtocolBased<V> extends ViaFacet<V> {
     private final Class<? extends Protocol<?, ?, ?, ?>> protocolClass;
+    private final @Nullable PacketTypeMap<? extends ClientboundPacketType> packetTypes;
     private final ClientboundPacketType packetType;
 
     @SuppressWarnings("unchecked")
@@ -163,7 +213,7 @@ public class ViaFacet<V> extends FacetBase<V> implements Facet.Message<V, String
       final String protocolClassName = MessageFormat.format("{0}.protocols.v{1}to{2}.Protocol{1}To{2}", PACKAGE, fromProtocol, toProtocol);
 
       Class<? extends Protocol<?, ?, ?, ?>> protocolClass = null;
-      ClientboundPacketType packetType = null;
+      PacketTypeMap<? extends ClientboundPacketType> playPacketTypes = null;
       try {
         protocolClass = (Class<? extends Protocol<?, ?, ?, ?>>) Class.forName(protocolClassName);
         Protocol<?, ?, ?, ?> protocol = Via.getManager().getProtocolManager().getProtocol(protocolClass);
@@ -171,16 +221,18 @@ public class ViaFacet<V> extends FacetBase<V> implements Facet.Message<V, String
           protocol = protocolClass.getDeclaredConstructor().newInstance();
         }
         final Map<State, ? extends PacketTypeMap<? extends ClientboundPacketType>> packetTypes = protocol.getPacketTypesProvider().mappedClientboundPacketTypes();
-        final PacketTypeMap<? extends ClientboundPacketType> playPacketTypes = packetTypes.get(State.PLAY);
-        if (playPacketTypes != null) {
-          packetType = playPacketTypes.typeByName(packetName);
-        }
+        playPacketTypes = packetTypes.get(State.PLAY);
       } catch (final Throwable ignored) {
         // No-op, ViaVersion is not loaded
       }
 
       this.protocolClass = protocolClass;
-      this.packetType = packetType;
+      this.packetTypes = playPacketTypes;
+      this.packetType = this.findPacketType(packetName);
+    }
+
+    protected final @Nullable ClientboundPacketType findPacketType(final @NonNull String packetName) {
+      return this.packetTypes == null ? null : this.packetTypes.typeByName(packetName);
     }
 
     @Override
@@ -279,8 +331,12 @@ public class ViaFacet<V> extends FacetBase<V> implements Facet.Message<V, String
     protected static final byte TYPE_SYSTEM = 1;
     protected static final byte TYPE_ACTION_BAR = 2;
 
+    protected Chat(final @NonNull String fromProtocol, final @NonNull String toProtocol, final String minProtocol, final @NonNull Class<? extends V> viewerClass, final @NonNull Function<V, UserConnection> connectionFunction) {
+      super(fromProtocol, toProtocol, minProtocol, "CHAT", viewerClass, connectionFunction);
+    }
+
     public Chat(final @NonNull Class<? extends V> viewerClass, final @NonNull Function<V, UserConnection> connectionFunction) {
-      super("1_15_2", "1_16", VERSION_HEX_COLOR, "CHAT", viewerClass, connectionFunction);
+      this("1_15_2", "1_16", VERSION_HEX_COLOR, viewerClass, connectionFunction);
     }
 
     @Override
@@ -307,6 +363,31 @@ public class ViaFacet<V> extends FacetBase<V> implements Facet.Message<V, String
     }
   }
 
+  public static class Chat1_12_To_1_15<V> extends Chat<V> {
+    protected Chat1_12_To_1_15(final @NonNull String fromProtocol, final @NonNull String toProtocol, final String minProtocol, final @NonNull Class<? extends V> viewerClass, final @NonNull Function<V, UserConnection> connectionFunction) {
+      super(fromProtocol, toProtocol, minProtocol, viewerClass, connectionFunction);
+    }
+
+    public Chat1_12_To_1_15(final @NonNull Class<? extends V> viewerClass, final @NonNull Function<V, UserConnection> connectionFunction) {
+      super("1_11_1", "1_12", VERSION_KEYBIND, viewerClass, connectionFunction);
+    }
+
+    @Override
+    protected void sendMessage(final @NonNull V viewer, final @NonNull String message, final byte type, final @NonNull UUID source) {
+      final PacketWrapper packet = this.createPacket(viewer);
+      this.writeComponent(packet, message);
+      packet.write(Types.BYTE, type); // The source was added in 1.16
+      this.sendPacket(packet);
+    }
+  }
+
+  // For servers from 1.12, as older ones already skip the server for these clients
+  public static final class Chat1_15<V> extends Chat1_12_To_1_15<V> {
+    public Chat1_15(final @NonNull Class<? extends V> viewerClass, final @NonNull Function<V, UserConnection> connectionFunction) {
+      super("1_14_4", "1_15", VERSION_COPY_CLICK, viewerClass, connectionFunction);
+    }
+  }
+
   public static class ActionBar<V> extends ProtocolBased<V> implements Facet.ActionBar<V, String> {
     public ActionBar(final @NonNull Class<? extends V> viewerClass, final @NonNull Function<V, UserConnection> connectionFunction) {
       super("1_15_2", "1_16", VERSION_HEX_COLOR, "CHAT", viewerClass, connectionFunction);
@@ -323,8 +404,12 @@ public class ViaFacet<V> extends FacetBase<V> implements Facet.Message<V, String
   }
 
   public static class ActionBarTitle<V> extends ProtocolBased<V> implements Facet.ActionBar<V, String> {
+    protected ActionBarTitle(final @NonNull String fromProtocol, final @NonNull String toProtocol, final String minProtocol, final @NonNull Class<? extends V> viewerClass, final @NonNull Function<V, UserConnection> connectionFunction) {
+      super(fromProtocol, toProtocol, minProtocol, "SET_TITLES", viewerClass, connectionFunction);
+    }
+
     public ActionBarTitle(final @NonNull Class<? extends V> viewerClass, final @NonNull Function<V, UserConnection> connectionFunction) {
-      super("1_10", "1_11", TitlePacket.VERSION_ACTION_BAR, "SET_TITLES", viewerClass, connectionFunction);
+      this("1_10", "1_11", TitlePacket.VERSION_ACTION_BAR, viewerClass, connectionFunction);
     }
 
     @Override
@@ -333,6 +418,12 @@ public class ViaFacet<V> extends FacetBase<V> implements Facet.Message<V, String
       packet.write(Types.VAR_INT, TitlePacket.ACTION_ACTIONBAR);
       this.writeComponent(packet, message);
       this.sendPacket(packet);
+    }
+  }
+
+  public static final class ActionBarTitle1_12_To_1_15<V> extends ActionBarTitle<V> {
+    public ActionBarTitle1_12_To_1_15(final @NonNull Class<? extends V> viewerClass, final @NonNull Function<V, UserConnection> connectionFunction) {
+      super("1_11_1", "1_12", VERSION_KEYBIND, viewerClass, connectionFunction);
     }
   }
 
@@ -407,12 +498,266 @@ public class ViaFacet<V> extends FacetBase<V> implements Facet.Message<V, String
     }
   }
 
+  public static final class Title1_12_To_1_15<V> extends Title<V> {
+    public Title1_12_To_1_15(final @NonNull Class<? extends V> viewerClass, final @NonNull Function<V, UserConnection> connectionFunction) {
+      super("1_11_1", "1_12", VERSION_KEYBIND, viewerClass, connectionFunction);
+    }
+  }
+
+  // Servers rewrite the pages of the books they send, and lose what they can't read. This only shows the book to the client
+  public static class Book<V> extends ProtocolBased<V> implements Facet.Book<V, String, Item> {
+    private static final int WRITTEN_BOOK = 825; // In 1.16
+    private static final byte PLAYER_INVENTORY = 0;
+    private static final int FIRST_HOTBAR_SLOT = 36;
+    private static final int HAND_MAIN = 0;
+
+    private final ToIntFunction<V> heldSlot;
+    private final Consumer<V> resendHeldItem;
+    private final @Nullable ClientboundPacketType openPacketType;
+    private final int bookId;
+    private final Type<Item> itemType;
+
+    protected Book(final @NonNull String fromProtocol, final @NonNull String toProtocol, final String minProtocol, final @NonNull String openPacketName, final int bookId, final @NonNull Type<Item> itemType, final @NonNull Class<? extends V> viewerClass, final @NonNull Function<V, UserConnection> connectionFunction, final @NonNull ToIntFunction<V> heldSlot, final @NonNull Consumer<V> resendHeldItem) {
+      super(fromProtocol, toProtocol, minProtocol, "CONTAINER_SET_SLOT", viewerClass, connectionFunction);
+      this.heldSlot = heldSlot;
+      this.resendHeldItem = resendHeldItem;
+      this.openPacketType = this.findPacketType(openPacketName);
+      this.bookId = bookId;
+      this.itemType = itemType;
+    }
+
+    public Book(final @NonNull Class<? extends V> viewerClass, final @NonNull Function<V, UserConnection> connectionFunction, final @NonNull ToIntFunction<V> heldSlot, final @NonNull Consumer<V> resendHeldItem) {
+      this("1_15_2", "1_16", VERSION_HEX_COLOR, "OPEN_BOOK", WRITTEN_BOOK, Types.ITEM1_13_2, viewerClass, connectionFunction, heldSlot, resendHeldItem);
+    }
+
+    @Override
+    public boolean isSupported() {
+      return super.isSupported() && this.openPacketType != null;
+    }
+
+    // Pages skip the protocols before this one, which would have updated them along with the item
+    @Override
+    public @NonNull String createMessage(final @NonNull V viewer, final @NonNull Component message) {
+      return this.parse(this.findConnection(viewer), super.createMessage(viewer, message)).toString();
+    }
+
+    protected void writeOpen(final @NonNull PacketWrapper packet) {
+      packet.write(Types.VAR_INT, HAND_MAIN);
+    }
+
+    @Override
+    public @NonNull Item createBook(final @NonNull String title, final @NonNull String author, final @NonNull Iterable<String> pages) {
+      final ListTag<StringTag> pagesTag = new ListTag<>(StringTag.class);
+      for (final String page : pages) {
+        pagesTag.add(new StringTag(page));
+      }
+
+      final CompoundTag tag = new CompoundTag();
+      tag.putString("title", title);
+      tag.putString("author", author);
+      tag.put("pages", pagesTag);
+      tag.putByte("resolved", (byte) 1);
+      return new DataItem(this.bookId, (byte) 1, (short) 0, tag);
+    }
+
+    @Override
+    public void openBook(final @NonNull V viewer, final @NonNull Item book) {
+      final PacketWrapper item = this.createPacket(viewer);
+      item.write(Types.BYTE, PLAYER_INVENTORY);
+      item.write(Types.SHORT, (short) (FIRST_HOTBAR_SLOT + this.heldSlot.applyAsInt(viewer)));
+      item.write(this.itemType, book.copy()); // Changed on its way to each viewer
+      this.sendPacket(item);
+
+      final PacketWrapper open = PacketWrapper.create(this.openPacketType, item.user());
+      this.writeOpen(open);
+      this.sendPacket(open);
+
+      this.resendHeldItem.accept(viewer);
+    }
+  }
+
+  // For servers from 1.12, as older ones already skip the server for these clients
+  public static final class Book1_15<V> extends Book<V> {
+    private static final int WRITTEN_BOOK = 759;
+
+    public Book1_15(final @NonNull Class<? extends V> viewerClass, final @NonNull Function<V, UserConnection> connectionFunction, final @NonNull ToIntFunction<V> heldSlot, final @NonNull Consumer<V> resendHeldItem) {
+      super("1_14_4", "1_15", VERSION_COPY_CLICK, "OPEN_BOOK", WRITTEN_BOOK, Types.ITEM1_13_2, viewerClass, connectionFunction, heldSlot, resendHeldItem);
+    }
+  }
+
+  public static final class Book1_12_To_1_15<V> extends Book<V> {
+    private static final int WRITTEN_BOOK = 387;
+    private static final String CHANNEL_OPEN = "MC|BOpen";
+
+    public Book1_12_To_1_15(final @NonNull Class<? extends V> viewerClass, final @NonNull Function<V, UserConnection> connectionFunction, final @NonNull ToIntFunction<V> heldSlot, final @NonNull Consumer<V> resendHeldItem) {
+      super("1_11_1", "1_12", VERSION_KEYBIND, "CUSTOM_PAYLOAD", WRITTEN_BOOK, Types.ITEM1_8, viewerClass, connectionFunction, heldSlot, resendHeldItem);
+    }
+
+    @Override
+    protected void writeOpen(final @NonNull PacketWrapper packet) {
+      packet.write(Types.STRING, CHANNEL_OPEN); // The open book packet was added in 1.14
+      super.writeOpen(packet);
+    }
+  }
+
+  // Sounds sent past a protocol that renames them have to be renamed here
+  private static final class SoundNames {
+    private static final @Nullable Method GET_1_9 = find("v1_8to1_9.data.SoundEffectMappings1_9", "getByName");
+    private static final @Nullable Method GET_1_13 = find("v1_12_2to1_13.data.NamedSoundMappings1_13", "getNewId");
+
+    private static @Nullable Method find(final String className, final String methodName) {
+      try {
+        return Class.forName(PACKAGE + ".protocols." + className).getMethod(methodName, String.class);
+      } catch (final Throwable error) {
+        return null;
+      }
+    }
+
+    static @NonNull String rename(final @NonNull Key name, final @NonNull ProtocolVersion to) {
+      if (!Key.MINECRAFT_NAMESPACE.equals(name.namespace())) return name.asString();
+
+      final ProtocolVersion from = Via.getAPI().getServerVersion().lowestSupportedProtocolVersion();
+      String value = name.value();
+      try {
+        if (GET_1_9 != null && from.olderThan(ProtocolVersion.v1_9) && to.newerThanOrEqualTo(ProtocolVersion.v1_9)) {
+          final Object effect = GET_1_9.invoke(null, value);
+          if (effect != null) value = (String) effect.getClass().getMethod("getNewName").invoke(effect);
+        }
+        if (GET_1_13 != null && from.olderThan(ProtocolVersion.v1_13) && to.newerThanOrEqualTo(ProtocolVersion.v1_13)) {
+          value = (String) GET_1_13.invoke(null, value);
+        }
+      } catch (final Throwable error) {
+        logError(error, "Failed to find the new name of sound: %s", name);
+      }
+      return value;
+    }
+  }
+
+  private abstract static class SoundPacket<V> extends ProtocolBased<V> {
+    private SoundPacket(final @NonNull String fromProtocol, final @NonNull String toProtocol, final String minProtocol, final @NonNull String packetName, final @NonNull Class<? extends V> viewerClass, final @NonNull Function<V, UserConnection> connectionFunction) {
+      super(fromProtocol, toProtocol, minProtocol, packetName, viewerClass, connectionFunction);
+    }
+
+    static net.kyori.adventure.sound.Sound.@NonNull Source source(final net.kyori.adventure.sound.Sound.@NonNull Source source) {
+      return source == net.kyori.adventure.sound.Sound.Source.UI ? net.kyori.adventure.sound.Sound.Source.MASTER : source; // UI was added in 1.21.6
+    }
+
+    static void writeSource(final @NonNull PacketWrapper packet, final net.kyori.adventure.sound.@NonNull Sound sound) {
+      packet.write(Types.VAR_INT, source(sound.source()).ordinal()); // Same order as in Minecraft
+    }
+
+    static void writePosition(final @NonNull PacketWrapper packet, final double x, final double y, final double z) {
+      packet.write(Types.INT, (int) (x * 8));
+      packet.write(Types.INT, (int) (y * 8));
+      packet.write(Types.INT, (int) (z * 8));
+    }
+
+    static void writeSeed(final @NonNull PacketWrapper packet, final net.kyori.adventure.sound.@NonNull Sound sound) {
+      packet.write(Types.LONG, sound.seed().orElseGet(() -> ThreadLocalRandom.current().nextLong()));
+    }
+  }
+
+  public static final class SoundWithSource<V> extends SoundPacket<V> {
+    private static final int MAX_PITCH = 255;
+
+    public SoundWithSource(final @NonNull Class<? extends V> viewerClass, final @NonNull Function<V, UserConnection> connectionFunction) {
+      super("1_8", "1_9", "1.9", "CUSTOM_SOUND", viewerClass, connectionFunction);
+    }
+
+    public void play(final @NonNull V viewer, final net.kyori.adventure.sound.@NonNull Sound sound, final double x, final double y, final double z) {
+      final PacketWrapper packet = this.createPacket(viewer);
+      packet.write(Types.STRING, SoundNames.rename(sound.name(), ProtocolVersion.v1_9));
+      writeSource(packet, sound);
+      writePosition(packet, x, y, z);
+      packet.write(Types.FLOAT, sound.volume());
+      packet.write(Types.UNSIGNED_BYTE, (short) Math.max(0, Math.min(MAX_PITCH, (int) (sound.pitch() * 63))));
+      this.sendPacket(packet);
+    }
+  }
+
+  public static final class SoundWithSeed<V> extends SoundPacket<V> {
+    public SoundWithSeed(final @NonNull Class<? extends V> viewerClass, final @NonNull Function<V, UserConnection> connectionFunction) {
+      super("1_18_2", "1_19", "1.19", "CUSTOM_SOUND", viewerClass, connectionFunction);
+    }
+
+    public void play(final @NonNull V viewer, final net.kyori.adventure.sound.@NonNull Sound sound, final double x, final double y, final double z) {
+      final PacketWrapper packet = this.createPacket(viewer);
+      packet.write(Types.STRING, SoundNames.rename(sound.name(), ProtocolVersion.v1_19));
+      writeSource(packet, sound);
+      writePosition(packet, x, y, z);
+      packet.write(Types.FLOAT, sound.volume());
+      packet.write(Types.FLOAT, sound.pitch());
+      writeSeed(packet, sound);
+      this.sendPacket(packet);
+    }
+  }
+
+  // Before 1.19.3, sounds that follow an entity need a numeric id
+  public static final class EntitySound<V> extends SoundPacket<V> {
+    public EntitySound(final @NonNull Class<? extends V> viewerClass, final @NonNull Function<V, UserConnection> connectionFunction) {
+      super("1_19_1", "1_19_3", "1.19.3", "SOUND_ENTITY", viewerClass, connectionFunction);
+    }
+
+    public void play(final @NonNull V viewer, final net.kyori.adventure.sound.@NonNull Sound sound, final int entityId) {
+      final PacketWrapper packet = this.createPacket(viewer);
+      packet.write(Types.SOUND_EVENT, Holder.of(new SoundEvent(SoundNames.rename(sound.name(), ProtocolVersion.v1_19_3), null)));
+      writeSource(packet, sound);
+      packet.write(Types.VAR_INT, entityId);
+      packet.write(Types.FLOAT, sound.volume());
+      packet.write(Types.FLOAT, sound.pitch());
+      writeSeed(packet, sound);
+      this.sendPacket(packet);
+    }
+  }
+
+  // ViaVersion renames sounds for 1.13 when they are played, but not when they are stopped
+  public static class StopSound<V> extends SoundPacket<V> {
+    private static final byte FLAG_SOURCE = 1;
+    private static final byte FLAG_NAME = 2;
+
+    protected StopSound(final @NonNull String fromProtocol, final @NonNull String toProtocol, final String minProtocol, final @NonNull String packetName, final @NonNull Class<? extends V> viewerClass, final @NonNull Function<V, UserConnection> connectionFunction) {
+      super(fromProtocol, toProtocol, minProtocol, packetName, viewerClass, connectionFunction);
+    }
+
+    public StopSound(final @NonNull Class<? extends V> viewerClass, final @NonNull Function<V, UserConnection> connectionFunction) {
+      this("1_12_2", "1_13", "1.13", "STOP_SOUND", viewerClass, connectionFunction);
+    }
+
+    public final void stop(final @NonNull V viewer, final @NonNull SoundStop stop) {
+      final PacketWrapper packet = this.createPacket(viewer);
+      final net.kyori.adventure.sound.Sound.Source source = stop.source();
+      this.writeStop(packet, source == null ? null : source(source), stop.sound());
+      this.sendPacket(packet);
+    }
+
+    protected void writeStop(final @NonNull PacketWrapper packet, final net.kyori.adventure.sound.Sound.@Nullable Source source, final @Nullable Key name) {
+      packet.write(Types.BYTE, (byte) ((source == null ? 0 : FLAG_SOURCE) | (name == null ? 0 : FLAG_NAME)));
+      if (source != null) packet.write(Types.VAR_INT, source.ordinal()); // Same order as in Minecraft
+      if (name != null) packet.write(Types.STRING, SoundNames.rename(name, ProtocolVersion.v1_13));
+    }
+  }
+
+  public static final class StopSound1_9_3_To_1_12<V> extends StopSound<V> {
+    private static final String CHANNEL_STOP = "MC|StopSound";
+
+    public StopSound1_9_3_To_1_12(final @NonNull Class<? extends V> viewerClass, final @NonNull Function<V, UserConnection> connectionFunction) {
+      super("1_9_1", "1_9_3", "1.9.3", "CUSTOM_PAYLOAD", viewerClass, connectionFunction);
+    }
+
+    @Override
+    protected void writeStop(final @NonNull PacketWrapper packet, final net.kyori.adventure.sound.Sound.@Nullable Source source, final @Nullable Key name) {
+      packet.write(Types.STRING, CHANNEL_STOP);
+      packet.write(Types.STRING, source == null ? "" : net.kyori.adventure.sound.Sound.Source.NAMES.key(source));
+      packet.write(Types.STRING, name == null ? "" : SoundNames.rename(name, ProtocolVersion.v1_9_3));
+    }
+  }
+
   public static final class BossBar<V> extends ProtocolBased<V> implements Facet.BossBarPacket<V> {
     private final Set<V> viewers;
     private UUID id;
     private Component title = Component.empty();
     private @Nullable String hexColorTitle;
-    private @Nullable String downsampledTitle;
+    private final Map<Set<UnsupportedComponentRenderer.Feature>, String> downsampledTitles = new ConcurrentHashMap<>();
     private float health;
     private int color;
     private int overlay;
@@ -434,14 +779,25 @@ public class ViaFacet<V> extends FacetBase<V> implements Facet.Message<V, String
       }
     }
 
-    public static class Builder1_9_To_1_15<V> extends ViaFacet<V> implements Facet.BossBar.Builder<V, Facet.BossBar<V>> {
-      public Builder1_9_To_1_15(final @NonNull Class<? extends V> viewerClass, final @NonNull Function<V, UserConnection> connectionFunction) {
+    public static class Builder1_9_To_1_11<V> extends ViaFacet<V> implements Facet.BossBar.Builder<V, Facet.BossBar<V>> {
+      public Builder1_9_To_1_11(final @NonNull Class<? extends V> viewerClass, final @NonNull Function<V, UserConnection> connectionFunction) {
         super(viewerClass, connectionFunction, VERSION_BOSS_BAR);
       }
 
       @Override
       public Facet.@NonNull BossBar<V> createBossBar(final @NonNull Collection<V> viewer) {
         return new ViaFacet.BossBar<>("1_8", "1_9", this.viaViewerClass, this::findConnection, viewer);
+      }
+    }
+
+    public static class Builder1_12_To_1_15<V> extends ViaFacet<V> implements Facet.BossBar.Builder<V, Facet.BossBar<V>> {
+      public Builder1_12_To_1_15(final @NonNull Class<? extends V> viewerClass, final @NonNull Function<V, UserConnection> connectionFunction) {
+        super(viewerClass, connectionFunction, VERSION_KEYBIND);
+      }
+
+      @Override
+      public Facet.@NonNull BossBar<V> createBossBar(final @NonNull Collection<V> viewer) {
+        return new ViaFacet.BossBar<>("1_11_1", "1_12", this.viaViewerClass, this::findConnection, viewer);
       }
     }
 
@@ -456,17 +812,16 @@ public class ViaFacet<V> extends FacetBase<V> implements Facet.Message<V, String
     public void bossBarNameChanged(final net.kyori.adventure.bossbar.@NonNull BossBar bar, final @NonNull Component oldName, final @NonNull Component newName) {
       this.title = newName;
       this.hexColorTitle = null;
-      this.downsampledTitle = null;
+      this.downsampledTitles.clear();
       this.broadcastPacket(ACTION_TITLE);
     }
 
     private @NonNull String createTitle(final @Nullable UserConnection connection) {
       if (this.supportsHexColor(connection)) {
-        if (this.hexColorTitle == null) this.hexColorTitle = GSON_SERIALIZER_1_16.serialize(this.title);
+        if (this.hexColorTitle == null) this.hexColorTitle = this.createMessage(connection, this.title);
         return this.hexColorTitle;
       }
-      if (this.downsampledTitle == null) this.downsampledTitle = GSON_SERIALIZER_PRE_1_16.serialize(this.title);
-      return this.downsampledTitle;
+      return this.downsampledTitles.computeIfAbsent(this.unsupportedFeatures(connection), unsupported -> this.createMessage(connection, this.title));
     }
 
     @Override
@@ -546,10 +901,13 @@ public class ViaFacet<V> extends FacetBase<V> implements Facet.Message<V, String
     }
   }
 
-  public static final class TabList<V> extends ProtocolBased<V> implements Facet.TabList<V, String> {
+  public static class TabList<V> extends ProtocolBased<V> implements Facet.TabList<V, String> {
+    protected TabList(final @NonNull String fromProtocol, final @NonNull String toProtocol, final String minProtocol, final @NonNull Class<? extends V> viewerClass, final @NonNull Function<V, UserConnection> userConnection) {
+      super(fromProtocol, toProtocol, minProtocol, "TAB_LIST", viewerClass, userConnection);
+    }
 
     public TabList(final @NonNull Class<? extends V> viewerClass, final @NonNull Function<V, UserConnection> userConnection) {
-      super("1_15_2", "1_16", VERSION_HEX_COLOR, "TAB_LIST", viewerClass, userConnection);
+      this("1_15_2", "1_16", VERSION_HEX_COLOR, viewerClass, userConnection);
     }
 
     @Override
@@ -558,6 +916,12 @@ public class ViaFacet<V> extends FacetBase<V> implements Facet.Message<V, String
       this.writeComponent(packet, header);
       this.writeComponent(packet, footer);
       this.sendPacket(packet);
+    }
+  }
+
+  public static final class TabList1_12_To_1_15<V> extends TabList<V> {
+    public TabList1_12_To_1_15(final @NonNull Class<? extends V> viewerClass, final @NonNull Function<V, UserConnection> userConnection) {
+      super("1_11_1", "1_12", VERSION_KEYBIND, viewerClass, userConnection);
     }
   }
 }

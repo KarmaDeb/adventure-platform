@@ -484,7 +484,7 @@ public interface Facet<V> {
    * @since 4.0.0
    */
   interface BossBar<V> extends net.kyori.adventure.bossbar.BossBar.Listener, Closeable {
-    String VERSION_BOSS_BAR = "1.13";
+    String VERSION_BOSS_BAR = "1.9";
 
     /**
      * A builder for boss bar facets.

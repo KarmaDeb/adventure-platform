@@ -33,9 +33,16 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
+import net.kyori.adventure.key.Key;
+import net.kyori.adventure.platform.facet.UnsupportedComponentRenderer;
+import net.kyori.adventure.platform.facet.UnsupportedHoverRenderer;
 import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.event.HoverEvent;
 import net.kyori.adventure.text.serializer.ComponentSerializer;
+import net.kyori.adventure.text.serializer.gson.GsonComponentSerializer;
 import org.jetbrains.annotations.ApiStatus;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
@@ -57,6 +64,8 @@ import static net.kyori.adventure.platform.bukkit.MinecraftReflection.lookup;
  * <p>Due to Bukkit version namespaces, the return type does not reflect the actual type.</p>
  *
  * <p>Color downsampling will be performed as necessary for the running server version.</p>
+ *
+ * <p>Features the running server version doesn't support will be replaced with text or removed when serializing.</p>
  *
  * <p>If not {@link #isSupported()}, an {@link UnsupportedOperationException} will be thrown on any serialize or deserialize operations.</p>
  *
@@ -387,10 +396,81 @@ public final class MinecraftComponentSerializer implements ComponentSerializer<C
 
   @Override
   public @NonNull Object serialize(final @NonNull Component component) {
+    return serialize(component, gson());
+  }
+
+  static @NonNull Object serialize(final @NonNull Component component, final @NonNull GsonComponentSerializer serializer) {
     if (!SUPPORTED) throw INITIALIZATION_ERROR.get();
 
+    try {
+      // Hovers that are errors stay for now, as they may only need a part of them replaced below
+      return convert(ServerHovers.REPLACES_UNKNOWN ? UnsupportedHoverRenderer.remove(component, event -> supportsHover(event, true)) : component, serializer);
+    } catch (final UnsupportedOperationException error) {
+      final Component supported = UnsupportedComponentRenderer.replace(component, unsupportedFeatures());
+      try {
+        return convert(UnsupportedHoverRenderer.remove(supported, MinecraftComponentSerializer::supportsHover), serializer);
+      } catch (final UnsupportedOperationException ignored) {
+        throw error;
+      }
+    }
+  }
+
+  // Items and entities the server doesn't know are errors since 1.20.5, and become air and pigs from 1.16 to 1.20.4
+  static boolean supportsHover(final @NonNull HoverEvent<?> event) {
+    return supportsHover(event, false);
+  }
+
+  private static boolean supportsHover(final @NonNull HoverEvent<?> event, final boolean whenError) {
+    try {
+      final Object converted = convert(Component.text("a").hoverEvent(event));
+      return !ServerHovers.REPLACES_UNKNOWN || ServerHovers.keepsId(event, converted);
+    } catch (final UnsupportedOperationException error) {
+      return whenError;
+    }
+  }
+
+  private static final class ServerHovers {
+    private static final boolean REPLACES_UNKNOWN = detect();
+
+    private static boolean detect() {
+      try {
+        final HoverEvent<?> known = HoverEvent.showItem(Key.key("stone"), 1);
+        final HoverEvent<?> unknown = HoverEvent.showItem(Key.key("adventure", "unknown"), 1);
+        return keepsId(known, convert(Component.text("a").hoverEvent(known)))
+          && !keepsId(unknown, convert(Component.text("a").hoverEvent(unknown)));
+      } catch (final UnsupportedOperationException error) {
+        return false;
+      }
+    }
+
+    private static boolean keepsId(final @NonNull HoverEvent<?> event, final @NonNull Object converted) {
+      return Objects.equals(id(event), id(get().deserialize(converted).hoverEvent()));
+    }
+
+    private static @Nullable Key id(final @Nullable HoverEvent<?> event) {
+      if (event == null) return null;
+      final Object value = event.value();
+      if (value instanceof HoverEvent.ShowItem) return ((HoverEvent.ShowItem) value).item();
+      return value instanceof HoverEvent.ShowEntity ? ((HoverEvent.ShowEntity) value).type() : null;
+    }
+  }
+
+  static @NonNull Set<UnsupportedComponentRenderer.Feature> unsupportedFeatures() {
+    return ServerFeatures.UNSUPPORTED;
+  }
+
+  // Detected on first use, as most messages never need it
+  private static final class ServerFeatures {
+    private static final Set<UnsupportedComponentRenderer.Feature> UNSUPPORTED = UnsupportedComponentRenderer.detect(MinecraftComponentSerializer::convert);
+  }
+
+  private static @NonNull Object convert(final @NonNull Component component) {
+    return convert(component, gson());
+  }
+
+  private static @NonNull Object convert(final @NonNull Component component, final @NonNull GsonComponentSerializer serializer) {
     if (TEXT_SERIALIZER_DESERIALIZE_TREE != null || MC_TEXT_GSON != null) {
-      final JsonElement json = gson().serializer().toJsonTree(component);
+      final JsonElement json = serializer.serializer().toJsonTree(component);
       try {
         if (TEXT_SERIALIZER_DESERIALIZE_TREE != null) {
           final Object unRelocatedJsonElement = PARSE_JSON.invoke(JSON_PARSER_INSTANCE, json.toString());
@@ -404,13 +484,13 @@ public final class MinecraftComponentSerializer implements ComponentSerializer<C
       try {
         if (COMPONENTSERIALIZATION_CODEC_DECODE != null && CREATE_SERIALIZATION_CONTEXT != null) {
           final Object serializationContext = CREATE_SERIALIZATION_CONTEXT.bindTo(REGISTRY_ACCESS).invoke(JSON_OPS_INSTANCE);
-          final Object result = COMPONENTSERIALIZATION_CODEC_DECODE.invoke(serializationContext, gson().serializeToTree(component));
+          final Object result = COMPONENTSERIALIZATION_CODEC_DECODE.invoke(serializationContext, serializer.serializeToTree(component));
           final Method getOrThrow = result.getClass().getMethod("getOrThrow", java.util.function.Function.class);
           final Object pair = getOrThrow.invoke(result, (java.util.function.Function<String, RuntimeException>) RuntimeException::new);
           final Method getFirst = pair.getClass().getMethod("getFirst");
           return getFirst.invoke(pair);
         }
-        return TEXT_SERIALIZER_DESERIALIZE.invoke(gson().serialize(component));
+        return TEXT_SERIALIZER_DESERIALIZE.invoke(serializer.serialize(component));
       } catch (final Throwable error) {
         throw new UnsupportedOperationException(error);
       }

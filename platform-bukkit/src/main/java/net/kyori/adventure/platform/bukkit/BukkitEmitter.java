@@ -25,5 +25,12 @@ package net.kyori.adventure.platform.bukkit;
 
 import net.kyori.adventure.sound.Sound;
 import org.bukkit.entity.Entity;
+import org.jspecify.annotations.NonNull;
+import org.jspecify.annotations.Nullable;
 
-record BukkitEmitter(Entity entity) implements Sound.Emitter {}
+record BukkitEmitter(Entity entity) implements Sound.Emitter {
+  static @Nullable Entity entityOf(final Sound.@NonNull Emitter emitter) {
+    if (emitter instanceof BukkitEmitter) return ((BukkitEmitter) emitter).entity();
+    return emitter instanceof Entity ? (Entity) emitter : null; // how? but just in case
+  }
+}

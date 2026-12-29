@@ -37,6 +37,7 @@ import net.kyori.adventure.permission.PermissionChecker;
 import net.kyori.adventure.platform.facet.Facet;
 import net.kyori.adventure.platform.facet.FacetBase;
 import net.kyori.adventure.platform.facet.FacetPointers;
+import net.kyori.adventure.platform.viaversion.ViaFacet;
 import net.kyori.adventure.sound.SoundStop;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.translation.Translator;
@@ -49,7 +50,9 @@ import org.bukkit.boss.BarFlag;
 import org.bukkit.boss.BarStyle;
 import org.bukkit.command.CommandSender;
 import org.bukkit.command.ConsoleCommandSender;
+import org.bukkit.entity.Entity;
 import org.bukkit.entity.Player;
+import org.bukkit.inventory.PlayerInventory;
 import org.bukkit.util.Vector;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
@@ -116,16 +119,50 @@ class BukkitFacet<V extends CommandSender> extends FacetBase<V> {
     private static final boolean STOP_SUPPORTED = hasMethod(Player.class, "stopSound", String.class); // Added MC 1.9
     private static final MethodHandle STOP_ALL_SUPPORTED = findMethod(Player.class, "stopAllSounds", void.class);
 
+    private static final Collection<ViaFacet.SoundWithSource<Player>> VIA_SOURCE = Facet.of(() -> new ViaFacet.SoundWithSource<>(Player.class, new ViaHook()));
+    private static final Collection<ViaFacet.SoundWithSeed<Player>> VIA_SEED = Facet.of(() -> new ViaFacet.SoundWithSeed<>(Player.class, new ViaHook()));
+    private static final Collection<ViaFacet.StopSound<Player>> VIA_STOP = Facet.of(
+      () -> new ViaFacet.StopSound<>(Player.class, new ViaHook()),
+      () -> new ViaFacet.StopSound1_9_3_To_1_12<>(Player.class, new ViaHook())
+    );
+
     @Override
     public void playSound(final @NonNull Player viewer, final net.kyori.adventure.sound.@NonNull Sound sound, final @NonNull Vector vector) {
+      if (playWithSeed(viewer, sound, vector)) return;
+      final ViaFacet.SoundWithSource<Player> via = Facet.of(VIA_SOURCE, viewer);
+      if (via != null) {
+        via.play(viewer, sound, vector.getX(), vector.getY(), vector.getZ());
+        return;
+      }
+      if (CraftBukkitFacet.PlaySound.INSTANCE.playWithSource(viewer, sound, vector)) return;
+
       final String name = name(sound.name());
       final Location location = vector.toLocation(viewer.getWorld());
 
       viewer.playSound(location, name, sound.volume(), sound.pitch());
     }
 
+    protected static boolean playWithSeed(final @NonNull Player viewer, final net.kyori.adventure.sound.@NonNull Sound sound, final @NonNull Vector vector) {
+      if (sound.seed().isEmpty()) return false;
+      final ViaFacet.SoundWithSeed<Player> via = Facet.of(VIA_SEED, viewer);
+      if (via != null) {
+        via.play(viewer, sound, vector.getX(), vector.getY(), vector.getZ());
+        return true;
+      }
+      return CraftBukkitFacet.PlaySound.INSTANCE.playWithSeed(viewer, sound, vector);
+    }
+
+    protected static boolean stopThroughVia(final @NonNull Player viewer, final @NonNull SoundStop stop) {
+      final ViaFacet.StopSound<Player> via = Facet.of(VIA_STOP, viewer);
+      if (via == null) return false;
+      via.stop(viewer, stop);
+      return true;
+    }
+
     @Override
     public void stopSound(final @NonNull Player viewer, final @NonNull SoundStop stop) {
+      if (stopThroughVia(viewer, stop)) return;
+      if (CraftBukkitFacet.StopSoundPre1_13.INSTANCE.stop(viewer, stop)) return;
       if ((stop.sound() == null || stop.source() == null) && CraftBukkitFacet.StopSound.INSTANCE.stop(viewer, stop)) return;
       if (STOP_SUPPORTED) {
         final String name = name(stop.sound());
@@ -145,7 +182,7 @@ class BukkitFacet<V extends CommandSender> extends FacetBase<V> {
       if (name == null) {
         return "";
       }
-      if (KEY_SUPPORTED) { // Sound format changed to use identifiers
+      if (KEY_SUPPORTED || !Key.MINECRAFT_NAMESPACE.equals(name.namespace())) { // Sound format changed to use identifiers
         return name.asString();
       } else {
         return name.value();
@@ -164,6 +201,7 @@ class BukkitFacet<V extends CommandSender> extends FacetBase<V> {
 
     @Override
     public void playSound(final @NonNull Player viewer, final net.kyori.adventure.sound.@NonNull Sound sound, final @NonNull Vector vector) {
+      if (playWithSeed(viewer, sound, vector)) return;
       final SoundCategory category = this.category(sound.source());
       if (category == null) {
         super.playSound(viewer, sound, vector);
@@ -175,6 +213,7 @@ class BukkitFacet<V extends CommandSender> extends FacetBase<V> {
 
     @Override
     public void stopSound(final @NonNull Player viewer, final @NonNull SoundStop stop) {
+      if (stopThroughVia(viewer, stop)) return;
       if ((stop.sound() == null || stop.source() == null) && CraftBukkitFacet.StopSound.INSTANCE.stop(viewer, stop)) return;
       final SoundCategory category = this.category(stop.source());
       if (category == null) {
@@ -370,6 +409,56 @@ class BukkitFacet<V extends CommandSender> extends FacetBase<V> {
     @Override
     public UserConnection apply(final @NonNull Player player) {
       return Via.getManager().getConnectionManager().getServerConnection(player.getUniqueId());
+    }
+  }
+
+  static int heldSlot(final @NonNull Player viewer) {
+    return viewer.getInventory().getHeldItemSlot();
+  }
+
+  @SuppressWarnings("deprecation")
+  static void resendHeldItem(final @NonNull Player viewer) {
+    final PlayerInventory inventory = viewer.getInventory();
+    inventory.setItemInHand(inventory.getItemInHand());
+  }
+
+  // Servers older than 1.14 can't make a sound follow an entity
+  static final class EntitySoundPre1_14 extends BukkitFacet<Player> implements Facet.EntitySound<Player, Object> {
+    private static final Collection<ViaFacet.EntitySound<Player>> VIA = Facet.of(() -> new ViaFacet.EntitySound<>(Player.class, new ViaHook()));
+
+    private final Collection<Facet.Sound<Player, Vector>> sounds;
+
+    EntitySoundPre1_14(final @NonNull Collection<Facet.Sound<Player, Vector>> sounds) {
+      super(Player.class);
+      this.sounds = sounds;
+    }
+
+    private record SoundFromEntity(net.kyori.adventure.sound.Sound sound, Entity entity) {
+    }
+
+    @Override
+    public Object createForSelf(final Player viewer, final net.kyori.adventure.sound.@NonNull Sound sound) {
+      return new SoundFromEntity(sound, viewer);
+    }
+
+    @Override
+    public Object createForEmitter(final net.kyori.adventure.sound.@NonNull Sound sound, final net.kyori.adventure.sound.Sound.@NonNull Emitter emitter) {
+      final Entity entity = BukkitEmitter.entityOf(emitter);
+      return entity == null ? null : new SoundFromEntity(sound, entity);
+    }
+
+    @Override
+    public void playSound(final @NonNull Player viewer, final Object message) {
+      final SoundFromEntity from = (SoundFromEntity) message;
+      if (!from.entity().getWorld().equals(viewer.getWorld())) return;
+
+      final ViaFacet.EntitySound<Player> via = Facet.of(VIA, viewer);
+      if (via != null) {
+        via.play(viewer, from.sound(), from.entity().getEntityId());
+        return;
+      }
+      final Facet.Sound<Player, Vector> facet = Facet.of(this.sounds, viewer);
+      if (facet != null) facet.playSound(viewer, from.sound(), from.entity().getLocation().toVector());
     }
   }
 
