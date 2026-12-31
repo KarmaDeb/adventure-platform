@@ -103,8 +103,8 @@ subprojects {
         def snapshotsUrl = 'https://nexus.tagless.dev/repository/maven-snapshots/'
         url = version.toString().endsWith('SNAPSHOT') ? snapshotsUrl : releasesUrl
         credentials {
-          username = providers.gradleProperty('nexusUsername').orElse('').get()
-          password = providers.gradleProperty('nexusPassword').orElse('').get()
+          username = providers.environmentVariable('NEXUS_USER').orElse('').get()
+          password = providers.environmentVariable('NEXUS_PASSWORD').orElse('').get()
         }
       }
     }
