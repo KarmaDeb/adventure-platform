@@ -99,8 +99,8 @@ subprojects {
     repositories {
       maven {
         name = 'nexus'
-        def releasesUrl = 'https://nexus.tagless.dev/repository/maven-releases/'
-        def snapshotsUrl = 'https://nexus.tagless.dev/repository/maven-snapshots/'
+        def releasesUrl = 'https://nexus.tagless.dev/repository/releases/'
+        def snapshotsUrl = 'https://nexus.tagless.dev/repository/snapshots/'
         url = version.toString().endsWith('SNAPSHOT') ? snapshotsUrl : releasesUrl
         credentials {
           username = System.getenv('NEXUS_USER')
