@@ -6,27 +6,17 @@ buildscript {
 
 plugins {
   id 'net.kyori.indra' version "$indraVersion" apply false
-  id 'net.kyori.indra.publishing.sonatype' version "$indraVersion"
   id 'net.kyori.indra.licenser.spotless' version "$indraVersion" apply false
-  id 'io.github.gradle-nexus.publish-plugin' version "2.0.0"
 }
 
-// Adventure version
 ext.adventure = "5.2.0"
 
 group = 'net.kyori'
 version = '5.0.0-SNAPSHOT'
 description = 'Legacy platform integrations for the adventure UI library'
 
-/**
- * Bukkit and its dependencies have metadata that is incorrect and excludes some annotation APIs.
- *
- * To suppress compiler warnings from being unable to find the appropriate annotations,
- * we inject the dependencies here.
- */
 @CacheableRule
 class BukkitAnnotationsRule implements ComponentMetadataRule {
-
   @Override
   void execute(final ComponentMetadataContext componentMetadataContext) {
     componentMetadataContext.details.withVariant("compile") {
@@ -76,7 +66,9 @@ subprojects {
     }
     mitLicense()
 
-    signWithKeyFromPrefixedProperties 'kyori'
+    // Si quieres firmar igual que upstream, descomenta y define las propiedades kyoriSigning*
+    // signWithKeyFromPrefixedProperties 'kyori'
+
     configurePublications {
       pom {
         developers {
@@ -84,23 +76,35 @@ subprojects {
             id = 'kashike'
             timezone = 'America/Vancouver'
           }
-
           developer {
             id = 'lucko'
             name = 'Luck'
             url = 'https://lucko.me'
             email = 'git@lucko.me'
           }
-
           developer {
             id = 'zml'
             name = 'zml'
             timezone = 'America/Vancouver'
           }
-
           developer {
             id = 'Electroid'
           }
+        }
+      }
+    }
+  }
+
+  publishing {
+    repositories {
+      maven {
+        name = 'nexus'
+        def releasesUrl = 'https://nexus.tagless.dev/repository/maven-releases/'
+        def snapshotsUrl = 'https://nexus.tagless.dev/repository/maven-snapshots/'
+        url = version.toString().endsWith('SNAPSHOT') ? snapshotsUrl : releasesUrl
+        credentials {
+          username = providers.gradleProperty('nexusUsername').orElse('').get()
+          password = providers.gradleProperty('nexusPassword').orElse('').get()
         }
       }
     }
