@@ -35,6 +35,13 @@ dependencyResolutionManagement {
         includeGroup "net.md-5"
       }
     }
+    maven {
+      name = "minecraft-libraries"
+      url = "https://libraries.minecraft.net"
+      mavenContent {
+        includeGroup "com.mojang"
+      }
+    }
   }
 }
 
@@ -44,7 +51,7 @@ findProject(':text-serializer-bungeecord')?.name = 'adventure-text-serializer-bu
 include 'api'
 findProject(':api')?.name = 'adventure-platform-api'
 
-['facet', 'viaversion', 'bukkit'].each {
+['facet', 'viaversion', 'bukkit', 'bungeecord'].each {
   include "platform-$it"
   findProject(":platform-$it")?.name = "adventure-platform-$it"
 }

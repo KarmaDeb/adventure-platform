@@ -149,6 +149,8 @@ public interface Facet<V> {
    */
   interface Message<V, M> extends Facet<V> {
     String VERSION_HEX_COLOR = "1.16";
+    int PROTOCOL_HEX_COLOR = 713;
+    int PROTOCOL_JSON = 5;
 
     /**
      * Creates a message.
@@ -485,6 +487,7 @@ public interface Facet<V> {
    */
   interface BossBar<V> extends net.kyori.adventure.bossbar.BossBar.Listener, Closeable {
     String VERSION_BOSS_BAR = "1.9";
+    int PROTOCOL_BOSS_BAR = 356;
 
     /**
      * A builder for boss bar facets.
