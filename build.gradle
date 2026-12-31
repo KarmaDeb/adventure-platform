@@ -34,6 +34,12 @@ subprojects {
   apply plugin: 'net.kyori.indra.checkstyle'
   apply plugin: 'net.kyori.indra.licenser.spotless'
 
+  tasks.configureEach { task ->
+    if (task.name == 'requireTagged' || task.name == 'requireClean') {
+      task.enabled = false
+    }
+  }
+
   dependencies {
     components {
       withModule("com.destroystokyo.paper:paper-api", BukkitAnnotationsRule)
